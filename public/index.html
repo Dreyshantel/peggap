@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PegGap: tokenized stock premiums on Solana</title>
+  <meta name="description" content="Live premium and discount of tokenized stocks on Solana against the real share price, with liquidity risk and real fill prices at your trade size." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f1729'/><path d='M7 20h7M18 12h7' stroke='%2314f195' stroke-width='3' stroke-linecap='round'/><path d='M14 20l4-8' stroke='%239945ff' stroke-width='3' stroke-linecap='round'/></svg>" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0f1729"/><path d="M7 20h7M18 12h7" stroke="#14f195" stroke-width="3" stroke-linecap="round"/><path d="M14 20l4-8" stroke="#9945ff" stroke-width="3" stroke-linecap="round"/></svg>
+      <div>
+        <h1>PegGap</h1>
+        <p class="tag">Is your tokenized stock priced right?</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <span id="session" class="pill">Loading…</span>
+      <button id="connect" class="btn primary">Connect wallet</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="intro">
+      <p>
+        Tokenized stocks trade on Solana around the clock, but their price can drift from the real share.
+        PegGap compares every token's <strong>Solana onchain price</strong> with the <strong>live share price</strong>,
+        shows how deep the pools are, and quotes what <strong>your trade size</strong> would really fill at.
+      </p>
+    </section>
+
+    <section class="cards" id="cards" aria-label="Summary"></section>
+
+    <section id="wallet" class="panel hidden" aria-label="Your holdings">
+      <div class="panel-head">
+        <h2>Your tokenized stocks</h2>
+        <div class="wallet-meta"><span id="wallet-addr" class="mono"></span><button id="disconnect" class="btn ghost small">Disconnect</button></div>
+      </div>
+      <div id="wallet-body"></div>
+    </section>
+
+    <section class="panel" aria-label="Premium board">
+      <div class="panel-head">
+        <h2>Premium board</h2>
+        <div class="controls">
+          <div class="chips" role="group" aria-label="Filter">
+            <button class="chip active" data-filter="all">All</button>
+            <button class="chip" data-filter="tradable">Deep liquidity</button>
+            <button class="chip" data-filter="wide">Wide gap</button>
+            <button class="chip" data-filter="risk">High risk</button>
+          </div>
+          <input id="search" type="search" placeholder="Search TSLA, Nvidia…" aria-label="Search assets" />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="board">
+          <thead>
+            <tr>
+              <th data-sort="name">Asset</th>
+              <th data-sort="tokenPrice" class="num">Solana price</th>
+              <th data-sort="referencePrice" class="num">Share price</th>
+              <th data-sort="premiumPct" class="num">Premium</th>
+              <th data-sort="reserveUsd" class="num">Solana liquidity</th>
+              <th data-sort="volume24hUsd" class="num">24h volume</th>
+              <th data-sort="risk">Risk</th>
+            </tr>
+          </thead>
+          <tbody id="rows"><tr><td colspan="7" class="empty">Loading live prices…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="fine" id="updated"></p>
+    </section>
+
+    <section class="panel how" aria-label="How it works">
+      <h2>How PegGap works</h2>
+      <div class="how-grid">
+        <div><h3>1. Token price</h3><p>Solana onchain price and pool reserves for each token, from CoinGecko's onchain API across Raydium, Orca, Meteora and more.</p></div>
+        <div><h3>2. Share price</h3><p>The live share price in the regular session, the extended-hours trade before and after, and the last close when the market is shut.</p></div>
+        <div><h3>3. Price at your size</h3><p>A live Jupiter route for your trade size shows the premium you would actually pay or receive, not just the headline price.</p></div>
+        <div><h3>4. Risk flags</h3><p>Thin pools, stale quotes, pools that disagree, and gaps too big to be real (a split the token never followed) are flagged instead of shown as opportunities.</p></div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer hidden" aria-label="Asset detail" aria-modal="true" role="dialog">
+    <div class="drawer-inner">
+      <button id="close" class="btn ghost close" aria-label="Close">✕</button>
+      <div id="detail"></div>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim hidden"></div>
+
+  <dialog id="addr-dialog">
+    <form method="dialog" id="addr-form">
+      <h3>View a wallet</h3>
+      <p class="fine">No Solana wallet extension found. Paste any Solana address to see its tokenized stocks (read only).</p>
+      <input id="addr-input" class="mono" placeholder="Solana address" autocomplete="off" spellcheck="false" />
+      <div class="dialog-actions">
+        <button value="cancel" class="btn ghost">Cancel</button>
+        <button value="ok" class="btn primary" id="addr-ok">View</button>
+      </div>
+    </form>
+  </dialog>
+
+  <footer>
+    <p>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Data provided by CoinGecko</a>
+      (tokenized stock markets, Solana onchain prices, pools and OHLCV) ·
+      Trade quotes by <a href="https://jup.ag" target="_blank" rel="noopener">Jupiter</a> ·
+      Share prices from Yahoo Finance, may be delayed.
+    </p>
+    <p class="fine">Information only, not financial advice. Built for the CoinGecko API × Superteam "Long Tail" Solana hackathon.</p>
+  </footer>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

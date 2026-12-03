@@ -1,0 +1,142 @@
+# PegGap
+
+**Is your tokenized stock priced right?**
+
+Tokenized stocks (xStocks such as TSLAx, NVDAx and SPYx) trade on Solana 24/7, but their price can drift from the real share. PegGap shows, for every tokenized stock with Solana liquidity:
+
+- the **premium or discount** of the Solana onchain price against the live share price,
+- **how deep the Solana pools are**, and whether they agree with each other,
+- what **your trade size would really fill at**, from a live Jupiter route, and the premium you would actually pay or receive,
+- **risk flags** that stop bad numbers from looking like opportunities (thin pools, stale quotes, market closed, or a gap too big to be real, such as a stock split the token never followed),
+- for a connected wallet, how much of your holdings' value is premium over the real shares.
+
+Built for the CoinGecko API × Superteam **Long Tail** Solana hackathon, *Trading & Financial Markets* track. All code in this repository was written from 3 December 2026.
+
+![Premium board](docs/board.jpg)
+
+![Asset detail: price at your size, 7-day history and Solana pools](docs/detail.jpg)
+
+## Why it matters
+
+A tokenized stock is only useful if it tracks the share. Buyers on Solana often pay a premium without noticing, especially:
+
+- **at size**: a $50k TSLAx buy fills about 0.5% above the share price even when the headline price looks fair,
+- **in thin pools**: many tokens hold under $100k of liquidity, so their "premium" is just a stale or easily moved price,
+- **after corporate actions**: during development PegGap found NFLXx trading at about 10× NFLX, consistent with the token not following Netflix's 10-for-1 split. A naive tracker would show that as a +900% premium.
+
+PegGap answers the trader's real question: *what will I pay at my size, compared with just buying the stock, and can I trust that number?*
+
+## Features
+
+| | |
+|---|---|
+| **Premium board** | 40 tokenized stocks ranked by volume: Solana price, share price (live, extended hours or last close), premium, liquidity, 24h volume, risk. Filter by deep liquidity, wide gap or high risk; sort any column; refreshes every 60s. |
+| **Price at your size** | Buy or sell any USD amount. A live Jupiter quote across every Solana DEX gives the fill price, the premium you pay or receive against the share, the cost of size, and the route. Quotes only: nothing is traded. |
+| **7-day history** | Hourly Solana pool candles against hourly share bars, aligned in time, with the average and range of the premium. |
+| **Pool view** | Every Solana pool for the token, with price, liquidity and volume; the spread between USD- and SOL-paired pools is flagged when they disagree. |
+| **Wallet** | Connect Phantom, Solflare or Backpack (or paste any address) to see your tokenized stock holdings valued at Solana prices and at share prices. Read-only: nothing is signed. |
+| **Risk flags** | Thin or shallow liquidity, wide or extreme premium, reference mismatch (split / corporate action), market closed, extended hours, stale quote, pools disagree, no public share (pre-IPO). |
+
+## How CoinGecko API is used
+
+CoinGecko data drives every number on the page:
+
+| Endpoint | Used for |
+|---|---|
+| `GET /coins/markets?category=xstocks-ecosystem` | The tokenized-stock universe, ranked by 24h volume, with names, logos, 24h change and the aggregated price as a fallback. |
+| `GET /coins/list?include_platform=true` | Each token's Solana mint address (cached 12h), and recognising xStocks in a wallet. |
+| `GET /onchain/simple/networks/solana/token_price/{mints}?include_total_reserve_in_usd=true&include_24hr_vol=true` | Solana onchain price, total pool liquidity and 24h volume for up to 30 tokens per call: the basis of the premium and the liquidity flags. |
+| `GET /onchain/networks/solana/tokens/{mint}` | Token decimals (to size Jupiter quotes) and metadata for holdings not on the board. |
+| `GET /onchain/networks/solana/tokens/{mint}/pools` | Pool list, per-pool prices, and the pool-divergence check. |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour?token={mint}` | 7 days of hourly candles for the premium history. |
+
+Responses are cached briefly on the server (30s to 12h, depending on the endpoint), and concurrent requests share one upstream call, so the app stays within rate limits. Without a key, the app falls back to CoinGecko's public API and GeckoTerminal (CoinGecko's public onchain API), which have much lower rate limits.
+
+## How Solana is used
+
+- **Solana onchain data**: every token price, pool, liquidity figure and candle comes from Solana DEX pools (Raydium, Orca, Meteora and others) via CoinGecko's onchain API.
+- **Jupiter routing**: trade-size quotes come from Jupiter's quote API, the main Solana swap router, so the "price at your size" is a real executable route across Solana liquidity.
+- **Wallet connection**: users connect a Solana wallet (Phantom, Solflare or Backpack); the server reads Token-2022 and SPL token accounts with `getTokenAccountsByOwner` over Solana RPC.
+
+## Methodology
+
+- **Premium** = Solana onchain price ÷ reference share price − 1.
+- **Reference price**: the live share price in the regular session; the latest extended-hours trade before and after it (flagged as less reliable); and the **last close** when the market is shut. Off-hours gaps are labelled as the market's guess about the next open, not as mispricing.
+- **Ticker mapping**: an xStock symbol minus its trailing `x` (TSLAx → TSLA, BRK.Bx → BRK-B). Pre-IPO tokens (SpaceX, Anthropic) and foreign-currency listings (SK hynix, AIA) get no premium.
+- **Thresholds**: wide gap ≥1% with the market open (extreme ≥5%); a gap above 20% is a reference mismatch, so no premium is shown; thin liquidity under $100k; shallow under $500k; stale quote over 15 minutes in session; pools disagree when USD- and SOL-paired pools with at least $10k differ by ≥1%.
+- **Cost of size** = Jupiter fill price against the Solana mid price.
+- **Typical gap** (summary card) = median absolute premium of tokens with at least $500k of Solana liquidity.
+
+All thresholds are in [`src/core/premium.ts`](src/core/premium.ts) and covered by tests.
+
+## Run it
+
+Requires Node 22 or later.
+
+```bash
+npm install
+cp .env.example .env     # add COINGECKO_API_KEY (Analyst/Pro: COINGECKO_PLAN=pro, Demo: COINGECKO_PLAN=demo)
+npm run dev              # http://localhost:3200
+```
+
+It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
+
+```bash
+npm test                 # unit tests for the premium engine, flags, history alignment and quote maths
+npm run typecheck
+```
+
+### Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `COINGECKO_API_KEY` | none | Your CoinGecko key. Never commit it. |
+| `COINGECKO_PLAN` | `pro` | `pro` for Analyst and other paid plans (pro-api.coingecko.com); `demo` for a free Demo key. |
+| `SOLANA_RPC_URL` | public mainnet RPC | Used for wallet reads. |
+| `BOARD_SIZE` | `40` | Number of tokens on the board. |
+| `PORT` | `3200` | |
+
+### Deploy
+
+`render.yaml` is a Render Blueprint: **New > Blueprint**, pick this repo, and enter `COINGECKO_API_KEY` when asked.
+
+## API
+
+| Route | Returns |
+|---|---|
+| `GET /api/board` | All rows, summary and market session. |
+| `GET /api/asset/:id` | One token: pools, pool spread, 7-day history, flags. |
+| `GET /api/quote/:id?side=buy&usd=10000` | Jupiter fill for that size, effective premium, cost of size. |
+| `GET /api/wallet/:address` | Tokenized stock holdings at Solana and share prices. |
+
+## Project layout
+
+```
+src/
+  sources/coingecko.ts   CoinGecko REST + onchain client
+  sources/stocks.ts      reference share prices and trading sessions
+  sources/jupiter.ts     sized swap quotes
+  sources/solana.ts      wallet token balances over RPC
+  core/premium.ts        premium maths and risk flags
+  core/history.ts        aligns 24/7 token candles with market-hours bars
+  core/tickers.ts        token -> share ticker mapping
+  core/market.ts         market session
+  service.ts             builds the board, detail, quotes and wallet views
+  server.ts, main.ts     Fastify API and static site
+public/                  the web app (no build step)
+test/                    Vitest unit tests
+```
+
+## Limits
+
+- Share prices come from Yahoo Finance's public chart endpoint and may be delayed; there is no official SLA.
+- Premiums compare spot prices. They do not account for dividends a token may accrue.
+- Information only, not financial advice.
+
+## Attribution
+
+[Data provided by CoinGecko](https://www.coingecko.com/en/api). Trade quotes by [Jupiter](https://jup.ag). Share prices from Yahoo Finance.
+
+## License
+
+MIT

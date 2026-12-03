@@ -1,0 +1,405 @@
+// PegGap front end: premium board, asset drawer, size quotes, wallet view.
+
+const $ = (s) => document.querySelector(s);
+const state = {
+  board: null,
+  filter: "all",
+  search: "",
+  sort: { key: "volume24hUsd", asc: false },
+  wallet: null,
+  openId: null,
+  side: "buy",
+  size: 10000,
+};
+
+// ---------- formatting ----------
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const price = (n) =>
+  n == null ? "–" : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n < 10 ? 4 : 2 })}`;
+const usdShort = (n) => {
+  if (n == null) return "–";
+  const a = Math.abs(n);
+  if (a >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (a >= 1e3) return `$${(n / 1e3).toFixed(1)}k`;
+  return `$${n.toFixed(0)}`;
+};
+const pct = (n, d = 2) => (n == null ? "–" : `${n > 0 ? "+" : ""}${n.toFixed(d)}%`);
+const premClass = (n) => (n == null ? "na" : Math.abs(n) < 0.05 ? "flat" : n > 0 ? "pos" : "neg");
+const SESSION = { open: "US market open", pre: "Pre-market", post: "After hours", closed: "US market closed", unknown: "Session unknown" };
+const REF_KIND = { live: "live", extended: "extended hrs", "last-close": "last close" };
+const RISK = { ok: "Low", watch: "Watch", high: "High" };
+const ago = (ms) => {
+  const s = Math.round((Date.now() - ms) / 1000);
+  return s < 60 ? `${s}s ago` : `${Math.round(s / 60)} min ago`;
+};
+
+async function api(path) {
+  const res = await fetch(path);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body;
+}
+
+// ---------- board ----------
+async function loadBoard() {
+  try {
+    state.board = await api("/api/board");
+    renderCards();
+    renderRows();
+    const s = state.board.session;
+    const pill = $("#session");
+    pill.textContent = SESSION[s] || s;
+    pill.className = `pill ${s}`;
+    $("#updated").textContent = `Updated ${new Date(state.board.updatedAt).toLocaleTimeString()} · refreshes every 60s · ${state.board.rows.length} tokenized stocks with Solana liquidity, ranked by 24h volume.`;
+  } catch (e) {
+    if (!state.board) $("#rows").innerHTML = `<tr><td colspan="7" class="empty err">${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderCards() {
+  const { summary: s, session } = state.board;
+  const cards = [
+    ["Tracked on Solana", s.tracked, `${s.withReference} with a share price to compare`],
+    ["Typical gap", s.medianAbsPremiumPct == null ? "–" : `${s.medianAbsPremiumPct.toFixed(2)}%`, `median of ${s.deepCount} deep-liquidity tokens${session === "open" ? "" : ", vs last close"}`],
+    ["Wide gaps now", s.wideCount, `≥1% while the market is open`],
+    ["High risk", s.highRiskCount, "thin pools or price mismatch"],
+    ["Solana liquidity", usdShort(s.totalReserveUsd), "total pool reserves tracked"],
+  ];
+  $("#cards").innerHTML = cards
+    .map(([l, v, sub]) => `<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`)
+    .join("");
+}
+
+function visibleRows() {
+  const q = state.search.trim().toLowerCase();
+  let rows = state.board.rows.filter((r) => {
+    if (q && !`${r.symbol} ${r.name} ${r.ticker ?? ""}`.toLowerCase().includes(q)) return false;
+    if (state.filter === "tradable") return (r.reserveUsd ?? 0) >= 500000 && r.premiumPct != null;
+    if (state.filter === "wide") return r.premiumPct != null && Math.abs(r.premiumPct) >= 1;
+    if (state.filter === "risk") return r.risk === "high";
+    return true;
+  });
+  const { key, asc } = state.sort;
+  const riskRank = { ok: 0, watch: 1, high: 2 };
+  const val = (r) =>
+    key === "name" ? r.symbol : key === "risk" ? riskRank[r.risk] : key === "premiumPct" ? (r.premiumPct == null ? null : Math.abs(r.premiumPct)) : r[key];
+  rows = [...rows].sort((a, b) => {
+    const x = val(a), y = val(b);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    const c = typeof x === "string" ? x.localeCompare(y) : x - y;
+    return asc ? c : -c;
+  });
+  return rows;
+}
+
+function renderRows() {
+  const rows = visibleRows();
+  document.querySelectorAll("th[data-sort]").forEach((th) => {
+    th.classList.toggle("sorted", th.dataset.sort === state.sort.key);
+    th.classList.toggle("asc", th.dataset.sort === state.sort.key && state.sort.asc);
+  });
+  if (!rows.length) {
+    $("#rows").innerHTML = `<tr><td colspan="7" class="empty">No assets match.</td></tr>`;
+    return;
+  }
+  $("#rows").innerHTML = rows
+    .map((r) => {
+      const p = r.premiumPct;
+      const w = p == null ? 0 : Math.min(40, Math.abs(p) * 20);
+      const color = p == null ? "transparent" : p > 0 ? "var(--green)" : "var(--red)";
+      const topFlag = r.flags.find((f) => f.level !== "info") ?? r.flags[0];
+      return `<tr tabindex="0" data-id="${esc(r.id)}">
+        <td><div class="asset">${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy">` : `<img alt="">`}<div><div class="sym">${esc(r.symbol)}</div><div class="nm">${esc(r.name)}</div></div></div></td>
+        <td class="num">${price(r.tokenPrice)}${r.priceSource === "coingecko" ? `<span class="ref-kind">aggregated</span>` : ""}</td>
+        <td class="num">${r.referencePrice == null ? "–" : price(r.referencePrice)}${r.ticker ? `<span class="ref-kind">${esc(r.ticker)}${r.referenceKind ? ` · ${REF_KIND[r.referenceKind]}` : ""}</span>` : ""}</td>
+        <td class="num"><span class="bar" style="width:${w}px;background:${color}"></span><span class="prem ${premClass(p)}">${p == null ? "n/a" : pct(p)}</span></td>
+        <td class="num">${usdShort(r.reserveUsd)}</td>
+        <td class="num">${usdShort(r.volume24hUsd)}</td>
+        <td><span class="risk ${r.risk}">${RISK[r.risk]}</span>${topFlag ? `<span class="flag-chip">${esc(topFlag.label)}</span>` : ""}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+$("#rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr) openAsset(tr.dataset.id);
+});
+$("#rows").addEventListener("keydown", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    openAsset(tr.dataset.id);
+  }
+});
+document.querySelectorAll("th[data-sort]").forEach((th) =>
+  th.addEventListener("click", () => {
+    const key = th.dataset.sort;
+    state.sort = state.sort.key === key ? { key, asc: !state.sort.asc } : { key, asc: key === "name" };
+    renderRows();
+  }),
+);
+document.querySelectorAll(".chip").forEach((c) =>
+  c.addEventListener("click", () => {
+    document.querySelectorAll(".chip").forEach((x) => x.classList.toggle("active", x === c));
+    state.filter = c.dataset.filter;
+    renderRows();
+  }),
+);
+$("#search").addEventListener("input", (e) => {
+  state.search = e.target.value;
+  if (state.board) renderRows();
+});
+
+// ---------- detail drawer ----------
+async function openAsset(id) {
+  state.openId = id;
+  $("#drawer").classList.remove("hidden");
+  $("#scrim").classList.remove("hidden");
+  const row = state.board?.rows.find((r) => r.id === id);
+  $("#detail").innerHTML = `<div class="d-head"><h2>${esc(row?.symbol ?? id)}</h2></div><p class="skeleton">Loading pools, history and quotes…</p>`;
+  try {
+    const d = await api(`/api/asset/${encodeURIComponent(id)}`);
+    if (state.openId !== id) return;
+    renderDetail(d);
+    if (d.decimals != null) runQuote(d);
+  } catch (e) {
+    $("#detail").innerHTML += `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+function closeDrawer() {
+  state.openId = null;
+  $("#drawer").classList.add("hidden");
+  $("#scrim").classList.add("hidden");
+}
+$("#close").addEventListener("click", closeDrawer);
+$("#scrim").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeDrawer());
+
+function renderDetail(d) {
+  const hs = d.historySummary;
+  const solscan = `https://solscan.io/token/${encodeURIComponent(d.mint)}`;
+  $("#detail").innerHTML = `
+    <div class="d-head">
+      ${d.image ? `<img src="${esc(d.image)}" alt="">` : ""}
+      <div>
+        <h2>${esc(d.symbol)} <span class="risk ${d.risk}">${RISK[d.risk]} risk</span></h2>
+        <div class="fine">${esc(d.name)} · tracks ${d.ticker ? esc(d.ticker) : "no listed share"} · <a href="${solscan}" target="_blank" rel="noopener">mint ${esc(d.mint.slice(0, 4))}…${esc(d.mint.slice(-4))}</a></div>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="label">Solana price</div><div class="value">${price(d.tokenPrice)}</div></div>
+      <div class="stat"><div class="label">Share price${d.referenceKind ? ` (${REF_KIND[d.referenceKind]})` : ""}</div><div class="value">${price(d.referencePrice)}</div></div>
+      <div class="stat"><div class="label">Premium</div><div class="value prem ${premClass(d.premiumPct)}">${d.premiumPct == null ? "n/a" : pct(d.premiumPct)}</div></div>
+      <div class="stat"><div class="label">Solana liquidity</div><div class="value">${usdShort(d.reserveUsd)}</div></div>
+      <div class="stat"><div class="label">24h volume</div><div class="value">${usdShort(d.volume24hUsd)}</div></div>
+      <div class="stat"><div class="label">Pool spread</div><div class="value">${d.poolSpreadPct == null ? "–" : `${d.poolSpreadPct.toFixed(2)}%`}</div></div>
+    </div>
+
+    ${d.flags.length ? `<div class="section"><h3>What to know</h3><div class="flags">${d.flags.map((f) => `<div class="flag ${f.level}"><b>${esc(f.label)}</b><p>${esc(f.detail)}</p></div>`).join("")}</div></div>` : `<div class="section"><div class="flag info"><b>No warnings</b><p>Deep pools, a fresh share price and a small gap.</p></div></div>`}
+
+    <div class="section">
+      <h3>Price at your trade size</h3>
+      ${d.decimals == null ? `<p class="fine">Quotes unavailable for this token right now.</p>` : `
+      <div class="size">
+        <div class="size-row">
+          <div class="seg" role="group" aria-label="Side">
+            <button data-side="buy" class="${state.side === "buy" ? "active" : ""}">Buy</button>
+            <button data-side="sell" class="${state.side === "sell" ? "active" : ""}">Sell</button>
+          </div>
+          <label class="fine" for="size-input">USD</label>
+          <input id="size-input" type="number" min="10" max="5000000" step="100" value="${state.size}">
+          ${[1000, 10000, 50000, 250000].map((v) => `<button class="btn small ghost" data-size="${v}">${usdShort(v)}</button>`).join("")}
+        </div>
+        <div id="quote-out" class="quote-out"></div>
+        <p id="quote-note" class="fine quote-note"></p>
+      </div>`}
+    </div>
+
+    <div class="section">
+      <h3>Last 7 days: Solana token vs share</h3>
+      ${chartSvg(d)}
+      <div class="legend"><span><i style="background:var(--purple)"></i>${esc(d.symbol)} ${d.historySource === "solana-pool" ? `on Solana (24/7, ${esc(d.historyPool?.name ?? "")} · ${esc(d.historyPool?.dex ?? "")})` : "(CoinGecko aggregated price, 24/7)"}</span><span><i style="background:var(--green)"></i>${esc(d.ticker ?? "share")} (market hours)</span></div>
+      ${d.historyError && d.tokenSeries?.length ? `<p class="fine">${esc(d.historyError)}</p>` : ""}
+      ${hs ? `<p class="fine">Over ${hs.points} market-hour samples: average gap ${pct(hs.meanPct)}, typical size ${hs.meanAbsPct.toFixed(2)}%, range ${pct(hs.minPct)} to ${pct(hs.maxPct)}.</p>` : `<p class="fine">No overlapping share price history to compare.</p>`}
+    </div>
+
+    <div class="section">
+      <h3>Solana pools</h3>
+      ${d.pools.length ? `<div class="table-wrap"><table class="pools"><thead><tr><th>Pool</th><th>DEX</th><th class="num">Price</th><th class="num">Liquidity</th><th class="num">24h vol</th></tr></thead><tbody>
+        ${d.pools.map((p) => `<tr><td><a href="https://www.geckoterminal.com/solana/pools/${encodeURIComponent(p.address)}" target="_blank" rel="noopener">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="num">${price(p.priceUsd)}</td><td class="num">${usdShort(p.reserveUsd)}</td><td class="num">${usdShort(p.volume24hUsd)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="fine">No pools found.</p>`}
+    </div>`;
+
+  if (d.decimals == null) return;
+  document.querySelectorAll(".seg button").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.side = b.dataset.side;
+      document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("active", x === b));
+      runQuote(d);
+    }),
+  );
+  document.querySelectorAll("[data-size]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.size = Number(b.dataset.size);
+      $("#size-input").value = state.size;
+      runQuote(d);
+    }),
+  );
+  let t;
+  $("#size-input").addEventListener("input", (e) => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const v = Number(e.target.value);
+      if (v >= 10) {
+        state.size = v;
+        runQuote(d);
+      }
+    }, 500);
+  });
+}
+
+let quoteSeq = 0;
+async function runQuote(d) {
+  const seq = ++quoteSeq;
+  const out = $("#quote-out");
+  if (!out) return;
+  out.innerHTML = `<p class="skeleton">Asking Jupiter for the best route…</p>`;
+  $("#quote-note").textContent = "";
+  try {
+    const q = await api(`/api/quote/${encodeURIComponent(d.id)}?side=${state.side}&usd=${state.size}`);
+    if (seq !== quoteSeq || !$("#quote-out")) return;
+    const verb = q.side === "buy" ? "pay" : "receive";
+    out.innerHTML = `
+      <div class="stat"><div class="label">Fill price</div><div class="value">${price(q.effectivePrice)}</div></div>
+      <div class="stat"><div class="label">Premium you ${verb}</div><div class="value prem ${userClass(q)}">${q.effectivePremiumPct == null ? "n/a" : pct(q.effectivePremiumPct)}</div></div>
+      <div class="stat"><div class="label">Cost of size</div><div class="value">${q.sizeCostPct.toFixed(2)}%</div></div>`;
+    const gapUsd = q.effectivePremiumPct == null ? null : (q.usdSize * q.effectivePremiumPct) / 100;
+    $("#quote-note").textContent =
+      `${q.side === "buy" ? "Buying" : "Selling"} ${q.tokenAmount.toFixed(4)} ${q.symbol} for ${price(q.usdSize)} via ${q.route.join(" → ") || "Jupiter"}.` +
+      (gapUsd == null
+        ? ""
+        : ` Compared with the share price, that is ${usdShort(Math.abs(gapUsd))} ${(q.side === "buy") === gapUsd > 0 ? "worse" : "better"} than buying the stock itself${q.referenceKind === "last-close" ? " at its last close" : ""}.`) +
+      ` Price impact ${q.priceImpactPct.toFixed(2)}%. Quote only, nothing is traded.`;
+  } catch (e) {
+    if (seq === quoteSeq && $("#quote-out")) out.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+// Colour a fill by whether it is good for the user: paying a premium (buy) or
+// selling at a discount is red, the opposite green.
+function userClass(q) {
+  const p = q.effectivePremiumPct;
+  if (p == null) return "na";
+  if (Math.abs(p) < 0.05) return "flat";
+  return (q.side === "buy") === p > 0 ? "neg" : "pos";
+}
+
+// Two-line chart: token (24/7) and share (market hours), shared price axis.
+function chartSvg(d) {
+  const token = d.tokenSeries ?? [];
+  const stock = (d.history ?? []).map((h) => ({ time: h.time, price: h.stock }));
+  if (token.length < 2) return `<p class="fine">${esc(d.historyError ?? "Not enough Solana trading history to chart.")}</p>`;
+  const W = 640, H = 230, L = 52, R = 10, T = 12, B = 26;
+  const all = [...token, ...stock];
+  const t0 = Math.min(...all.map((p) => p.time)), t1 = Math.max(...all.map((p) => p.time));
+  let lo = Math.min(...all.map((p) => p.price)), hi = Math.max(...all.map((p) => p.price));
+  const pad = (hi - lo) * 0.08 || hi * 0.01;
+  lo -= pad; hi += pad;
+  const x = (t) => L + ((t - t0) / (t1 - t0 || 1)) * (W - L - R);
+  const y = (p) => T + (1 - (p - lo) / (hi - lo)) * (H - T - B);
+  const path = (pts, gapSec) => {
+    let s = "";
+    pts.forEach((p, i) => {
+      const jump = i === 0 || p.time - pts[i - 1].time > gapSec;
+      s += `${jump ? "M" : "L"}${x(p.time).toFixed(1)},${y(p.price).toFixed(1)}`;
+    });
+    return s;
+  };
+  const ticks = [0, 0.5, 1].map((f) => lo + f * (hi - lo));
+  const days = [];
+  for (let t = Math.ceil(t0 / 86400) * 86400; t <= t1; t += 86400) days.push(t);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Token and share price over 7 days">
+    ${ticks.map((p) => `<line x1="${L}" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="#22304d"/><text x="${L - 6}" y="${y(p) + 4}" text-anchor="end">${p.toFixed(p < 10 ? 2 : 0)}</text>`).join("")}
+    ${days.map((t) => `<text x="${x(t)}" y="${H - 8}" text-anchor="middle">${new Date(t * 1000).toLocaleDateString("en-US", { weekday: "short" })}</text>`).join("")}
+    <path d="${path(token, 3 * 3600)}" fill="none" stroke="#9945ff" stroke-width="1.8"/>
+    <path d="${path(stock, 2 * 3600)}" fill="none" stroke="#14f195" stroke-width="2"/>
+    ${stock.map((p) => `<circle cx="${x(p.time).toFixed(1)}" cy="${y(p.price).toFixed(1)}" r="1.8" fill="#14f195"/>`).join("")}
+  </svg>`;
+}
+
+// ---------- wallet ----------
+function walletProvider() {
+  const w = window;
+  return w.phantom?.solana ?? w.solflare ?? w.backpack?.solana ?? (w.solana?.connect ? w.solana : null);
+}
+
+$("#connect").addEventListener("click", async () => {
+  const p = walletProvider();
+  if (!p) {
+    $("#addr-input").value = "";
+    $("#addr-dialog").showModal();
+    return;
+  }
+  try {
+    const res = await p.connect();
+    const key = (res?.publicKey ?? p.publicKey)?.toString();
+    if (key) loadWallet(key);
+  } catch (e) {
+    alert(`Wallet connection cancelled: ${e.message ?? e}`);
+  }
+});
+$("#addr-form").addEventListener("submit", (e) => {
+  const v = $("#addr-input").value.trim();
+  if (e.submitter?.value === "ok" && v) loadWallet(v);
+});
+$("#disconnect").addEventListener("click", () => {
+  walletProvider()?.disconnect?.().catch?.(() => {});
+  state.wallet = null;
+  $("#wallet").classList.add("hidden");
+  $("#connect").textContent = "Connect wallet";
+});
+
+async function loadWallet(address) {
+  state.wallet = address;
+  $("#wallet").classList.remove("hidden");
+  $("#wallet-addr").textContent = `${address.slice(0, 4)}…${address.slice(-4)}`;
+  $("#connect").textContent = `${address.slice(0, 4)}…${address.slice(-4)}`;
+  $("#wallet-body").innerHTML = `<p class="skeleton">Reading token accounts from Solana…</p>`;
+  try {
+    const w = await api(`/api/wallet/${encodeURIComponent(address)}`);
+    if (state.wallet !== address) return;
+    if (!w.holdings.length) {
+      $("#wallet-body").innerHTML = `<p class="fine">No tokenized stocks in this wallet. Pick one on the board below to see what buying would cost.</p>`;
+      return;
+    }
+    const gap = w.totalGapUsd;
+    $("#wallet-body").innerHTML = `
+      <div class="wallet-sum">
+        <div class="card"><div class="label">Value at Solana prices</div><div class="value">${price(w.totalValue)}</div></div>
+        <div class="card"><div class="label">Value at share prices</div><div class="value">${price(w.totalFairValue)}</div><div class="sub">for holdings with a share price</div></div>
+        <div class="card"><div class="label">${gap >= 0 ? "Premium you hold" : "Discount you hold"}</div><div class="value prem ${premClass(gap)}">${gap >= 0 ? "+" : "−"}${price(Math.abs(gap))}</div><div class="sub">token value minus share value</div></div>
+      </div>
+      <div class="table-wrap"><table class="board"><thead><tr><th>Asset</th><th class="num">Amount</th><th class="num">Value</th><th class="num">At share price</th><th class="num">Premium</th><th>Risk</th></tr></thead><tbody>
+        ${w.holdings.map((h) => `<tr data-id="${esc(h.id)}" tabindex="0"><td><div class="asset">${h.image ? `<img src="${esc(h.image)}" alt="">` : ""}<div><div class="sym">${esc(h.symbol)}</div><div class="nm">${esc(h.name)}</div></div></div></td><td class="num">${h.amount.toFixed(4)}</td><td class="num">${price(h.value)}</td><td class="num">${price(h.fairValue)}</td><td class="num"><span class="prem ${premClass(h.premiumPct)}">${h.premiumPct == null ? "n/a" : pct(h.premiumPct)}</span></td><td><span class="risk ${h.risk}">${RISK[h.risk]}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
+    $("#wallet-body").querySelectorAll("tr[data-id]").forEach((tr) => {
+      if (state.board?.rows.some((r) => r.id === tr.dataset.id)) tr.addEventListener("click", () => openAsset(tr.dataset.id));
+      else tr.style.cursor = "default";
+    });
+  } catch (e) {
+    $("#wallet-body").innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+// ---------- start ----------
+loadBoard();
+setInterval(loadBoard, 60_000);
+setInterval(() => {
+  if (state.board) $("#updated").textContent = $("#updated").textContent.replace(/^Updated [^·]+/, `Updated ${ago(state.board.updatedAt)} `);
+}, 15_000);
