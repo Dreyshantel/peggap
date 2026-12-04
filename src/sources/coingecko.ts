@@ -2,7 +2,22 @@
 // (DEX) data for Solana: batched token prices, pools and pool OHLCV.
 
 import type { Config } from "../config.ts";
+import { readFileSync } from "node:fs";
 import { fetchJson } from "../http.ts";
+
+/**
+ * Bundled snapshot of xStock Solana mints from CoinGecko's /coins/list.
+ * Mint addresses never change, so this keeps the board working if the (large,
+ * heavily rate-limited) list endpoint is unavailable; live data is merged on top.
+ */
+function loadMintSnapshot(): Map<string, string> {
+  try {
+    const raw = readFileSync(new URL("../../data/xstock-mints.json", import.meta.url), "utf8");
+    return new Map(Object.entries((JSON.parse(raw) as { mints: Record<string, string> }).mints));
+  } catch {
+    return new Map();
+  }
+}
 
 /** CoinGecko category that holds the Backed xStocks tokenized equities. */
 export const XSTOCKS_CATEGORY = "xstocks-ecosystem";
@@ -45,6 +60,10 @@ export interface TokenInfo {
 }
 
 export class CoinGecko {
+  private readonly snapshot = loadMintSnapshot();
+  private liveMints: { at: number; map: Map<string, string> } | null = null;
+  private listRetryAt = 0;
+
   constructor(private readonly cfg: Config["coingecko"]) {}
 
   get plan() {
@@ -55,8 +74,8 @@ export class CoinGecko {
     return fetchJson<T>(`${this.cfg.restBase}${path}`, { headers: this.cfg.headers, ttl });
   }
 
-  private onchain<T>(path: string, ttl: number) {
-    return fetchJson<T>(`${this.cfg.onchainBase}${path}`, { headers: this.cfg.headers, ttl });
+  private onchain<T>(path: string, ttl: number, retries = 2) {
+    return fetchJson<T>(`${this.cfg.onchainBase}${path}`, { headers: this.cfg.headers, ttl, retries });
   }
 
   /** Tokenized stocks ranked by 24h volume (CoinGecko aggregated prices). */
@@ -72,18 +91,31 @@ export class CoinGecko {
     return this.rest<MarketCoin[]>(`/coins/markets?${q}`, 60);
   }
 
-  /** Map of CoinGecko coin id -> Solana mint, for every coin listed on Solana. */
+  /**
+   * CoinGecko coin id -> Solana mint for tokenized stocks: the bundled snapshot
+   * plus CoinGecko's live list (refreshed every 12h). If the live list fails,
+   * the snapshot is used and the list is not retried for 30 minutes.
+   */
   async solanaMints(): Promise<Map<string, string>> {
-    const list = await this.rest<{ id: string; platforms?: Record<string, string | null> }[]>(
-      "/coins/list?include_platform=true",
-      12 * 3600,
-    );
-    const out = new Map<string, string>();
-    for (const c of list) {
-      const mint = c.platforms?.solana;
-      if (mint) out.set(c.id, mint);
+    const fresh = this.liveMints && Date.now() - this.liveMints.at < 12 * 3600_000;
+    if (!fresh && Date.now() >= this.listRetryAt) {
+      try {
+        const list = await fetchJson<{ id: string; platforms?: Record<string, string | null> }[]>(
+          `${this.cfg.restBase}/coins/list?include_platform=true`,
+          { headers: this.cfg.headers, ttl: 0, retries: 0, timeoutMs: 20_000 },
+        );
+        const map = new Map<string, string>();
+        for (const c of list) {
+          const mint = c.platforms?.solana;
+          if (mint && c.id.includes("xstock")) map.set(c.id, mint);
+        }
+        this.liveMints = { at: Date.now(), map };
+      } catch {
+        this.listRetryAt = Date.now() + 30 * 60_000;
+      }
     }
-    return out;
+    if (!this.liveMints) return this.snapshot;
+    return new Map([...this.snapshot, ...this.liveMints.map]);
   }
 
   /** Solana onchain USD price, total pool reserve and 24h volume per mint. */
@@ -121,7 +153,7 @@ export class CoinGecko {
   async tokenInfo(mint: string): Promise<TokenInfo> {
     const res = await this.onchain<{
       data: { attributes: { address: string; symbol: string; name: string; decimals: number; image_url: string | null } };
-    }>(`/networks/solana/tokens/${mint}`, 24 * 3600);
+    }>(`/networks/solana/tokens/${mint}`, 24 * 3600, 1);
     const a = res.data.attributes;
     return { address: a.address, symbol: a.symbol, name: a.name, decimals: a.decimals, imageUrl: a.image_url };
   }
@@ -143,7 +175,7 @@ export class CoinGecko {
           dex: { data: { id: string } };
         };
       }[];
-    }>(`/networks/solana/tokens/${mint}/pools?page=1`, 60);
+    }>(`/networks/solana/tokens/${mint}/pools?page=1`, 60, 1);
     return res.data.map((p) => {
       const tokenIsBase = p.relationships.base_token.data.id === `solana_${mint}`;
       return {
@@ -176,6 +208,7 @@ export class CoinGecko {
     const res = await this.onchain<{ data: { attributes: { ohlcv_list: number[][] } } }>(
       `/networks/solana/pools/${pool}/ohlcv/hour?${q}`,
       300,
+      1,
     );
     return [...res.data.attributes.ohlcv_list].sort((a, b) => a[0]! - b[0]!);
   }

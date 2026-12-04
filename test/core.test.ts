@@ -28,7 +28,7 @@ describe("sessionAt", () => {
     expect(sessionAt(periods, 200)).toBe("open");
     expect(sessionAt(periods, 350)).toBe("post");
     expect(sessionAt(periods, 450)).toBe("closed");
-    expect(sessionAt(null, 0)).toBe("unknown");
+    expect(sessionAt(null, 0)).toBe("closed"); // weekend or holiday
   });
 });
 

@@ -3,6 +3,8 @@ import { buildApp } from "./server.ts";
 import { Service } from "./service.ts";
 
 const cfg = loadConfig();
-const app = await buildApp(new Service(cfg));
+const service = new Service(cfg);
+const app = await buildApp(service);
 await app.listen({ port: cfg.port, host: "0.0.0.0" });
-app.log.info(`PegGap on http://localhost:${cfg.port} (CoinGecko plan: ${cfg.coingecko.plan})`);
+service.warm();
+app.log.info(`PegGap on http://localhost:${cfg.port} (CoinGecko plan: ${cfg.coingecko.plan}, share-price backup: ${cfg.finnhubApiKey ? "Finnhub" : "none"})`);

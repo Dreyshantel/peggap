@@ -1,5 +1,5 @@
 # Render Blueprint: https://render.com/docs/blueprint-spec
-# New > Blueprint > pick this repo. Render asks for the secret key below.
+# New > Blueprint > pick this repo. Render asks for the secret values below.
 services:
   - type: web
     name: peggap
@@ -15,5 +15,7 @@ services:
         sync: false
       - key: COINGECKO_PLAN
         value: pro
+      - key: FINNHUB_API_KEY
+        sync: false
       - key: SOLANA_RPC_URL
-        value: https://api.mainnet-beta.solana.com
+        sync: false

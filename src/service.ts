@@ -3,12 +3,12 @@
 
 import type { Config } from "./config.ts";
 import { CoinGecko, type MarketCoin, type Pool } from "./sources/coingecko.ts";
-import { stockHourly, stockQuote, type StockQuote } from "./sources/stocks.ts";
+import { Stocks, type StockQuote } from "./sources/stocks.ts";
 import { sizedQuote, type SizedQuote } from "./sources/jupiter.ts";
 import { walletBalances } from "./sources/solana.ts";
 import { HttpError, mapLimit } from "./http.ts";
 import { mapTicker } from "./core/tickers.ts";
-import { sessionAt, type Session } from "./core/market.ts";
+import { usSession, type Session } from "./core/market.ts";
 import { bySeverity, evaluate, isMajorPair, poolDivergenceFlag, poolSpreadPct, premiumPct, riskOf, type Flag, type Risk } from "./core/premium.ts";
 import { alignPremium, summarize, type HistoryPoint } from "./core/history.ts";
 
@@ -37,6 +37,7 @@ export interface Board {
   updatedAt: number;
   session: Session;
   dataPlan: string;
+  stockSource: "yahoo" | "finnhub";
   rows: BoardRow[];
   summary: {
     tracked: number;
@@ -52,21 +53,80 @@ export interface Board {
 
 export class Service {
   private readonly cg: CoinGecko;
-  private boardCache: { at: number; value: Promise<Board> } | null = null;
+  private readonly stocks: Stocks;
+  /** Last good board, served instantly while a newer one is built. */
+  private current: Board | null = null;
+  private building: Promise<Board> | null = null;
+  private lastBuildError: string | null = null;
 
   constructor(private readonly cfg: Config) {
     this.cg = new CoinGecko(cfg.coingecko);
+    this.stocks = new Stocks(cfg.finnhubApiKey);
   }
 
-  board(): Promise<Board> {
-    const now = Date.now();
-    if (this.boardCache && now - this.boardCache.at < 30_000) return this.boardCache.value;
-    const value = this.buildBoard();
-    this.boardCache = { at: now, value };
-    value.catch(() => {
-      if (this.boardCache?.value === value) this.boardCache = null;
-    });
-    return value;
+  /**
+   * The board, stale-while-revalidate: a board under 30s old is returned as is;
+   * an older one is returned at once while a refresh runs in the background.
+   * Only a missing or very old (10 min) board makes the caller wait, and if
+   * that refresh fails the last good board is still served (its updatedAt
+   * shows its age) rather than an error.
+   */
+  async board(): Promise<Board> {
+    const age = this.current ? Date.now() - this.current.updatedAt : Infinity;
+    if (age < 30_000) return this.current!;
+    if (age < 10 * 60_000) {
+      this.refresh().catch(() => {});
+      return this.current!;
+    }
+    try {
+      return await this.refresh();
+    } catch (err) {
+      if (this.current) return this.current;
+      throw err;
+    }
+  }
+
+  private refresh(): Promise<Board> {
+    if (!this.building) {
+      this.building = this.buildBoard()
+        .then((b) => {
+          this.current = b;
+          this.lastBuildError = null;
+          return b;
+        })
+        .catch((err: unknown) => {
+          this.lastBuildError = err instanceof Error ? err.message.slice(0, 200) : String(err);
+          throw err;
+        })
+        .finally(() => {
+          this.building = null;
+        });
+    }
+    return this.building;
+  }
+
+  /** Build the board now and keep it fresh, so visitors never wait for a cold load. */
+  warm(intervalMs = 45_000) {
+    this.refresh().catch(() => {});
+    const t = setInterval(() => this.refresh().catch(() => {}), intervalMs);
+    t.unref();
+    return () => clearInterval(t);
+  }
+
+  status() {
+    const ageSec = this.current ? Math.round((Date.now() - this.current.updatedAt) / 1000) : null;
+    return {
+      ok: this.current !== null,
+      coingeckoPlan: this.cg.plan,
+      board: { rows: this.current?.rows.length ?? 0, ageSec, lastError: this.lastBuildError },
+      stockPrices: {
+        active: this.stocks.activeSource(),
+        backupConfigured: this.stocks.hasBackup,
+        yahoo: this.stocks.status.yahoo,
+        finnhub: this.stocks.status.finnhub,
+      },
+      solanaRpc: new URL(this.cfg.solanaRpcUrl).host,
+    };
   }
 
   private async buildBoard(): Promise<Board> {
@@ -81,11 +141,13 @@ export class Service {
 
     const onchain = await this.cg.solanaPrices(listed.map((l) => l.mint)).catch(() => new Map());
     const mappings = listed.map((l) => mapTicker(l.coin.id, l.coin.symbol));
-    const quotes = await mapLimit(mappings, 6, (m) => (m.ok ? stockQuote(m.ticker) : Promise.resolve(undefined)));
+    const quotes = await mapLimit(mappings, 6, (m) => (m.ok ? this.stocks.quote(m.ticker) : Promise.resolve(undefined)));
 
     const nowSec = Math.floor(Date.now() / 1000);
-    const session = sessionAt(quotes.find((q) => q?.periods)?.periods ?? null, nowSec);
-    const rows = listed.map((l, i) => buildRow(l.coin, l.mint, onchain.get(l.mint), mappings[i]!, quotes[i], nowSec));
+    const session = usSession(nowSec);
+    const rows = listed.map((l, i) =>
+      buildRow(l.coin, l.mint, onchain.get(l.mint), mappings[i]!, quotes[i], session, nowSec),
+    );
     // Keep the board in volume order but drop tokens with no price at all.
     const priced = rows.filter((r): r is BoardRow => r !== null);
 
@@ -99,6 +161,7 @@ export class Service {
       updatedAt: Date.now(),
       session,
       dataPlan: this.cg.plan,
+      stockSource: this.stocks.activeSource(),
       rows: priced,
       summary: {
         tracked: priced.length,
@@ -121,6 +184,8 @@ export class Service {
 
   async detail(id: string) {
     const row = await this.row(id);
+    // Share-price bars don't depend on the pool, so fetch them alongside.
+    const barsP = row.ticker ? this.stocks.hourly(row.ticker, 7) : Promise.resolve([]);
     const [pools, info] = await Promise.all([
       this.cg.pools(row.mint).catch(() => [] as Pool[]),
       this.cg.tokenInfo(row.mint).catch(() => null),
@@ -153,7 +218,7 @@ export class Service {
     }
     tokenSeries = candles.map((c) => ({ time: c[0]! + 3600, price: c[4]! }));
     if (row.ticker && candles.length) {
-      const bars = await stockHourly(row.ticker, 7).catch(() => []);
+      const bars = await barsP;
       history = alignPremium(candles, bars);
     }
 
@@ -204,7 +269,7 @@ export class Service {
       this.board(),
     ]);
     const xstockByMint = new Map<string, string>();
-    for (const [id, mint] of mints) if (id.includes("xstock")) xstockByMint.set(mint, id);
+    for (const [id, mint] of mints) xstockByMint.set(mint, id);
 
     const held = [...balances.entries()].filter(([mint]) => xstockByMint.has(mint)).slice(0, 40);
     const boardByMint = new Map(board.rows.map((r) => [r.mint, r]));
@@ -221,7 +286,7 @@ export class Service {
         const id = xstockByMint.get(mint)!;
         const symbol = info?.symbol ?? id;
         const mapping = mapTicker(id, symbol);
-        const q = mapping.ok ? await stockQuote(mapping.ticker).catch(() => undefined) : undefined;
+        const q = mapping.ok ? await this.stocks.quote(mapping.ticker).catch(() => undefined) : undefined;
         const coin: MarketCoin = {
           id,
           symbol,
@@ -233,7 +298,7 @@ export class Service {
           price_change_percentage_24h: null,
           last_updated: null,
         };
-        const row = buildRow(coin, mint, prices.get(mint), mapping, q, nowSec);
+        const row = buildRow(coin, mint, prices.get(mint), mapping, q, usSession(nowSec), nowSec);
         if (row) extra.set(mint, row);
       });
     }
@@ -287,6 +352,7 @@ function buildRow(
   onchain: { priceUsd: number; reserveUsd: number | null; volume24hUsd: number | null } | undefined,
   mapping: ReturnType<typeof mapTicker>,
   quote: StockQuote | undefined,
+  session: Session,
   nowSec: number,
 ): BoardRow | null {
   const tokenPrice = onchain?.priceUsd ?? coin.current_price;
@@ -302,7 +368,8 @@ function buildRow(
       price: quote.price,
       time: quote.time,
       regularPrice: quote.regularPrice,
-      session: sessionAt(quote.periods, nowSec),
+      // Without extended-hours data, pre/post market compares with the last close.
+      session: (session === "pre" || session === "post") && !quote.hasExtended ? "closed" : session,
     };
 
   // Onchain prices are live; CoinGecko's aggregated price carries last_updated.

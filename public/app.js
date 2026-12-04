@@ -161,14 +161,27 @@ async function openAsset(id) {
   $("#drawer").classList.remove("hidden");
   $("#scrim").classList.remove("hidden");
   const row = state.board?.rows.find((r) => r.id === id);
-  $("#detail").innerHTML = `<div class="d-head"><h2>${esc(row?.symbol ?? id)}</h2></div><p class="skeleton">Loading pools, history and quotes…</p>`;
+  if (row) {
+    renderDetail({ ...row, loading: true });
+    runQuote(row);
+  } else {
+    $("#detail").innerHTML = `<p class="skeleton">Loading…</p>`;
+  }
   try {
     const d = await api(`/api/asset/${encodeURIComponent(id)}`);
     if (state.openId !== id) return;
-    renderDetail(d);
-    if (d.decimals != null) runQuote(d);
+    if (row) updateDetail(d);
+    else {
+      renderDetail(d);
+      runQuote(d);
+    }
   } catch (e) {
-    $("#detail").innerHTML += `<p class="err">${esc(e.message)}</p>`;
+    if (state.openId !== id) return;
+    const msg = `<p class="err">${esc(e.message)}</p>`;
+    if ($("#d-chart")) {
+      $("#d-chart").innerHTML = msg;
+      $("#d-pools").innerHTML = "";
+    } else $("#detail").innerHTML = msg;
   }
 }
 
@@ -181,10 +194,11 @@ $("#close").addEventListener("click", closeDrawer);
 $("#scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => e.key === "Escape" && closeDrawer());
 
-function renderDetail(d) {
-  const hs = d.historySummary;
+// The drawer opens at once from the board row (stats, flags, quote), then
+// pools and history fill in when /api/asset answers.
+function topHtml(d) {
   const solscan = `https://solscan.io/token/${encodeURIComponent(d.mint)}`;
-  $("#detail").innerHTML = `
+  return `
     <div class="d-head">
       ${d.image ? `<img src="${esc(d.image)}" alt="">` : ""}
       <div>
@@ -198,14 +212,43 @@ function renderDetail(d) {
       <div class="stat"><div class="label">Premium</div><div class="value prem ${premClass(d.premiumPct)}">${d.premiumPct == null ? "n/a" : pct(d.premiumPct)}</div></div>
       <div class="stat"><div class="label">Solana liquidity</div><div class="value">${usdShort(d.reserveUsd)}</div></div>
       <div class="stat"><div class="label">24h volume</div><div class="value">${usdShort(d.volume24hUsd)}</div></div>
-      <div class="stat"><div class="label">Pool spread</div><div class="value">${d.poolSpreadPct == null ? "–" : `${d.poolSpreadPct.toFixed(2)}%`}</div></div>
+      <div class="stat"><div class="label">Pool spread</div><div class="value">${d.loading ? "…" : d.poolSpreadPct == null ? "–" : `${d.poolSpreadPct.toFixed(2)}%`}</div></div>
     </div>
+    ${d.flags.length ? `<div class="section"><h3>What to know</h3><div class="flags">${d.flags.map((f) => `<div class="flag ${f.level}"><b>${esc(f.label)}</b><p>${esc(f.detail)}</p></div>`).join("")}</div></div>` : `<div class="section"><div class="flag info"><b>No warnings</b><p>Deep pools, a fresh share price and a small gap.</p></div></div>`}`;
+}
 
-    ${d.flags.length ? `<div class="section"><h3>What to know</h3><div class="flags">${d.flags.map((f) => `<div class="flag ${f.level}"><b>${esc(f.label)}</b><p>${esc(f.detail)}</p></div>`).join("")}</div></div>` : `<div class="section"><div class="flag info"><b>No warnings</b><p>Deep pools, a fresh share price and a small gap.</p></div></div>`}
+function chartHtml(d) {
+  if (d.loading) return `<h3>Last 7 days: Solana token vs share</h3><p class="skeleton">Loading 7-day history…</p>`;
+  const hs = d.historySummary;
+  return `
+      <h3>Last 7 days: Solana token vs share</h3>
+      ${chartSvg(d)}
+      <div class="legend"><span><i style="background:var(--purple)"></i>${esc(d.symbol)} ${d.historySource === "solana-pool" ? `on Solana (24/7, ${esc(d.historyPool?.name ?? "")} · ${esc(d.historyPool?.dex ?? "")})` : "(CoinGecko aggregated price, 24/7)"}</span><span><i style="background:var(--green)"></i>${esc(d.ticker ?? "share")} (market hours)</span></div>
+      ${d.historyError && d.tokenSeries?.length ? `<p class="fine">${esc(d.historyError)}</p>` : ""}
+      ${hs ? `<p class="fine">Over ${hs.points} market-hour samples: average gap ${pct(hs.meanPct)}, typical size ${hs.meanAbsPct.toFixed(2)}%, range ${pct(hs.minPct)} to ${pct(hs.maxPct)}.</p>` : `<p class="fine">No overlapping share price history to compare.</p>`}`;
+}
 
+function poolsHtml(d) {
+  if (d.loading) return `<h3>Solana pools</h3><p class="skeleton">Loading Solana pools…</p>`;
+  return `
+      <h3>Solana pools</h3>
+      ${d.pools.length ? `<div class="table-wrap"><table class="pools"><thead><tr><th>Pool</th><th>DEX</th><th class="num">Price</th><th class="num">Liquidity</th><th class="num">24h vol</th></tr></thead><tbody>
+        ${d.pools.map((p) => `<tr><td><a href="https://www.geckoterminal.com/solana/pools/${encodeURIComponent(p.address)}" target="_blank" rel="noopener">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="num">${price(p.priceUsd)}</td><td class="num">${usdShort(p.reserveUsd)}</td><td class="num">${usdShort(p.volume24hUsd)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="fine">No pools found.</p>`}`;
+}
+
+/** Fill in pools, history and pool-based flags once the detail arrives. */
+function updateDetail(d) {
+  $("#d-top").innerHTML = topHtml(d);
+  $("#d-chart").innerHTML = chartHtml(d);
+  $("#d-pools").innerHTML = poolsHtml(d);
+}
+
+function renderDetail(d) {
+  $("#detail").innerHTML = `
+    <div id="d-top">${topHtml(d)}</div>
     <div class="section">
       <h3>Price at your trade size</h3>
-      ${d.decimals == null ? `<p class="fine">Quotes unavailable for this token right now.</p>` : `
       <div class="size">
         <div class="size-row">
           <div class="seg" role="group" aria-label="Side">
@@ -218,25 +261,11 @@ function renderDetail(d) {
         </div>
         <div id="quote-out" class="quote-out"></div>
         <p id="quote-note" class="fine quote-note"></p>
-      </div>`}
+      </div>
     </div>
+    <div class="section" id="d-chart">${chartHtml(d)}</div>
+    <div class="section" id="d-pools">${poolsHtml(d)}</div>`;
 
-    <div class="section">
-      <h3>Last 7 days: Solana token vs share</h3>
-      ${chartSvg(d)}
-      <div class="legend"><span><i style="background:var(--purple)"></i>${esc(d.symbol)} ${d.historySource === "solana-pool" ? `on Solana (24/7, ${esc(d.historyPool?.name ?? "")} · ${esc(d.historyPool?.dex ?? "")})` : "(CoinGecko aggregated price, 24/7)"}</span><span><i style="background:var(--green)"></i>${esc(d.ticker ?? "share")} (market hours)</span></div>
-      ${d.historyError && d.tokenSeries?.length ? `<p class="fine">${esc(d.historyError)}</p>` : ""}
-      ${hs ? `<p class="fine">Over ${hs.points} market-hour samples: average gap ${pct(hs.meanPct)}, typical size ${hs.meanAbsPct.toFixed(2)}%, range ${pct(hs.minPct)} to ${pct(hs.maxPct)}.</p>` : `<p class="fine">No overlapping share price history to compare.</p>`}
-    </div>
-
-    <div class="section">
-      <h3>Solana pools</h3>
-      ${d.pools.length ? `<div class="table-wrap"><table class="pools"><thead><tr><th>Pool</th><th>DEX</th><th class="num">Price</th><th class="num">Liquidity</th><th class="num">24h vol</th></tr></thead><tbody>
-        ${d.pools.map((p) => `<tr><td><a href="https://www.geckoterminal.com/solana/pools/${encodeURIComponent(p.address)}" target="_blank" rel="noopener">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="num">${price(p.priceUsd)}</td><td class="num">${usdShort(p.reserveUsd)}</td><td class="num">${usdShort(p.volume24hUsd)}</td></tr>`).join("")}
-      </tbody></table></div>` : `<p class="fine">No pools found.</p>`}
-    </div>`;
-
-  if (d.decimals == null) return;
   document.querySelectorAll(".seg button").forEach((b) =>
     b.addEventListener("click", () => {
       state.side = b.dataset.side;
@@ -284,7 +313,9 @@ async function runQuote(d) {
       `${q.side === "buy" ? "Buying" : "Selling"} ${q.tokenAmount.toFixed(4)} ${q.symbol} for ${price(q.usdSize)} via ${q.route.join(" → ") || "Jupiter"}.` +
       (gapUsd == null
         ? ""
-        : ` Compared with the share price, that is ${usdShort(Math.abs(gapUsd))} ${(q.side === "buy") === gapUsd > 0 ? "worse" : "better"} than buying the stock itself${q.referenceKind === "last-close" ? " at its last close" : ""}.`) +
+        : q.referenceKind === "last-close"
+          ? ` That is ${usdShort(Math.abs(gapUsd))} ${gapUsd > 0 ? "above" : "below"} the stock's last close, but the market is shut: the gap mostly reflects where traders expect the next open, not a saving or a cost you could lock in.`
+          : ` Compared with the share price${q.referenceKind === "extended" ? " (extended hours)" : ""}, that is ${usdShort(Math.abs(gapUsd))} ${(q.side === "buy") === gapUsd > 0 ? "worse" : "better"} than ${q.side === "buy" ? "buying" : "selling"} the stock itself.`) +
       ` Price impact ${q.priceImpactPct.toFixed(2)}%. Quote only, nothing is traded.`;
   } catch (e) {
     if (seq === quoteSeq && $("#quote-out")) out.innerHTML = `<p class="err">${esc(e.message)}</p>`;

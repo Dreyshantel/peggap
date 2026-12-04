@@ -4,7 +4,7 @@ import rateLimit from "@fastify/rate-limit";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { NotFound, Service } from "./service.ts";
-import { isSolanaAddress } from "./sources/solana.ts";
+import { isSolanaAddress, UserFacingError } from "./sources/solana.ts";
 
 export async function buildApp(service: Service) {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" }, disableRequestLogging: true });
@@ -13,7 +13,10 @@ export async function buildApp(service: Service) {
     root: fileURLToPath(new URL("../public", import.meta.url)),
   });
 
+  // Liveness for Render: always 200 once the server is up.
   app.get("/api/health", async () => ({ ok: true }));
+  // Data-source status, to check a deployment is really getting prices.
+  app.get("/api/status", async () => service.status());
 
   app.get("/api/board", async () => service.board());
 
@@ -45,6 +48,7 @@ export async function buildApp(service: Service) {
       return reply.status(400).send({ error: err.issues.map((i) => i.message).join("; ") });
     }
     if (err instanceof NotFound) return reply.status(404).send({ error: err.message });
+    if (err instanceof UserFacingError) return reply.status(err.statusCode).send({ error: err.message });
     const e = err as { statusCode?: number; message?: string };
     if (e.statusCode && e.statusCode < 500) return reply.status(e.statusCode).send({ error: e.message });
     app.log.error(err);

@@ -44,7 +44,7 @@ CoinGecko data drives every number on the page:
 | Endpoint | Used for |
 |---|---|
 | `GET /coins/markets?category=xstocks-ecosystem` | The tokenized-stock universe, ranked by 24h volume, with names, logos, 24h change and the aggregated price as a fallback. |
-| `GET /coins/list?include_platform=true` | Each token's Solana mint address (cached 12h), and recognising xStocks in a wallet. |
+| `GET /coins/list?include_platform=true` | Each token's Solana mint address and recognising xStocks in a wallet (refreshed every 12h, merged over a bundled snapshot in `data/xstock-mints.json`). |
 | `GET /onchain/simple/networks/solana/token_price/{mints}?include_total_reserve_in_usd=true&include_24hr_vol=true` | Solana onchain price, total pool liquidity and 24h volume for up to 30 tokens per call: the basis of the premium and the liquidity flags. |
 | `GET /onchain/networks/solana/tokens/{mint}` | Token decimals (to size Jupiter quotes) and metadata for holdings not on the board. |
 | `GET /onchain/networks/solana/tokens/{mint}/pools` | Pool list, per-pool prices, and the pool-divergence check. |
@@ -61,6 +61,7 @@ Responses are cached briefly on the server (30s to 12h, depending on the endpoin
 ## Methodology
 
 - **Premium** = Solana onchain price ÷ reference share price − 1.
+- **Market session**: from PegGap's own NYSE calendar (New York time, daylight saving, 2026–27 holidays and early closes), so it never depends on a price provider.
 - **Reference price**: the live share price in the regular session; the latest extended-hours trade before and after it (flagged as less reliable); and the **last close** when the market is shut. Off-hours gaps are labelled as the market's guess about the next open, not as mispricing.
 - **Ticker mapping**: an xStock symbol minus its trailing `x` (TSLAx → TSLA, BRK.Bx → BRK-B). Pre-IPO tokens (SpaceX, Anthropic) and foreign-currency listings (SK hynix, AIA) get no premium.
 - **Thresholds**: wide gap ≥1% with the market open (extreme ≥5%); a gap above 20% is a reference mismatch, so no premium is shown; thin liquidity under $100k; shallow under $500k; stale quote over 15 minutes in session; pools disagree when USD- and SOL-paired pools with at least $10k differ by ≥1%.
@@ -82,7 +83,7 @@ npm run dev              # http://localhost:3200
 It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
 
 ```bash
-npm test                 # unit tests for the premium engine, flags, history alignment and quote maths
+npm test                 # 30 unit tests: premium engine, flags, market calendar, failover, history, quote maths
 npm run typecheck
 ```
 
@@ -92,13 +93,21 @@ npm run typecheck
 |---|---|---|
 | `COINGECKO_API_KEY` | none | Your CoinGecko key. Never commit it. |
 | `COINGECKO_PLAN` | `pro` | `pro` for Analyst and other paid plans (pro-api.coingecko.com); `demo` for a free Demo key. |
-| `SOLANA_RPC_URL` | public mainnet RPC | Used for wallet reads. |
+| `FINNHUB_API_KEY` | none | Free key from finnhub.io. Backup share prices if Yahoo Finance is unreachable (recommended for hosted deployments). |
+| `SOLANA_RPC_URL` | public mainnet RPC | Used for wallet reads. The public RPC is rate limited; use a free Helius (or similar) URL for the live site. |
 | `BOARD_SIZE` | `40` | Number of tokens on the board. |
 | `PORT` | `3200` | |
 
+### Reliability
+
+- **Always warm**: the board is built when the server starts and refreshed every 45s in the background, so visitors get it instantly. If a refresh fails, the last good board stays up and shows its age.
+- **Share-price failover**: Yahoo Finance first; if it fails (for example, blocked from a cloud host), quotes switch to Finnhub for 5 minutes before Yahoo is retried.
+- **Rate limits**: responses are cached, concurrent requests share one upstream call, interactive calls retry once, and token mints come from a bundled snapshot if CoinGecko's coin list is unavailable.
+- **Status**: `GET /api/status` shows the CoinGecko plan in use, board age, which share-price source is active, the last error of each source, and the Solana RPC host. Check it after deploying.
+
 ### Deploy
 
-`render.yaml` is a Render Blueprint: **New > Blueprint**, pick this repo, and enter `COINGECKO_API_KEY` when asked.
+`render.yaml` is a Render Blueprint: **New > Blueprint**, pick this repo, and enter `COINGECKO_API_KEY`, `FINNHUB_API_KEY` and `SOLANA_RPC_URL` when asked. Then open `/api/status` on the live site and check that `stockPrices.yahoo.lastOkAt` (or `finnhub.lastOkAt`) is set.
 
 ## API
 
@@ -108,28 +117,31 @@ npm run typecheck
 | `GET /api/asset/:id` | One token: pools, pool spread, 7-day history, flags. |
 | `GET /api/quote/:id?side=buy&usd=10000` | Jupiter fill for that size, effective premium, cost of size. |
 | `GET /api/wallet/:address` | Tokenized stock holdings at Solana and share prices. |
+| `GET /api/status` | Data-source health (see Reliability). |
+| `GET /api/health` | Liveness check. |
 
 ## Project layout
 
 ```
 src/
   sources/coingecko.ts   CoinGecko REST + onchain client
-  sources/stocks.ts      reference share prices and trading sessions
+  sources/stocks.ts      share prices: Yahoo Finance with Finnhub failover
   sources/jupiter.ts     sized swap quotes
   sources/solana.ts      wallet token balances over RPC
   core/premium.ts        premium maths and risk flags
   core/history.ts        aligns 24/7 token candles with market-hours bars
   core/tickers.ts        token -> share ticker mapping
-  core/market.ts         market session
+  core/market.ts         NYSE calendar and market session
   service.ts             builds the board, detail, quotes and wallet views
   server.ts, main.ts     Fastify API and static site
+data/xstock-mints.json   snapshot of xStock Solana mints from CoinGecko
 public/                  the web app (no build step)
 test/                    Vitest unit tests
 ```
 
 ## Limits
 
-- Share prices come from Yahoo Finance's public chart endpoint and may be delayed; there is no official SLA.
+- Share prices come from Yahoo Finance's public chart endpoint (no official SLA) with Finnhub as backup; both may be delayed. Finnhub's free tier has no pre/post-market prices, so while it is active, off-hours premiums compare with the last close. Share-price history (the chart's green line) comes from Yahoo only.
 - Premiums compare spot prices. They do not account for dividends a token may accrue.
 - Information only, not financial advice.
 

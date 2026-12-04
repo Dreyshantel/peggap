@@ -15,6 +15,8 @@ export interface Config {
     headers: Record<string, string>;
   };
   solanaRpcUrl: string;
+  /** Backup source for share prices. */
+  finnhubApiKey: string | undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -46,6 +48,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     boardSize,
     coingecko: { plan, apiKey, restBase, onchainBase, headers },
     solanaRpcUrl: env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com",
+    finnhubApiKey: env.FINNHUB_API_KEY?.trim() || undefined,
   };
 }
 
