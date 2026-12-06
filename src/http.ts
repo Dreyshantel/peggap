@@ -19,6 +19,11 @@ interface Entry {
 const cache = new Map<string, Entry>();
 const MAX_ENTRIES = 2000;
 
+/** Drop every cached response (used by tests). */
+export function clearCache() {
+  cache.clear();
+}
+
 export interface FetchOptions {
   headers?: Record<string, string>;
   /** Cache lifetime in seconds. 0 disables caching. */

@@ -2,7 +2,7 @@
 // one asset's detail, a sized Jupiter quote, and a wallet's holdings.
 
 import type { Config } from "./config.ts";
-import { CoinGecko, type MarketCoin, type Pool } from "./sources/coingecko.ts";
+import { CoinGecko, type MarketCoin, type OnchainPrice, type Pool } from "./sources/coingecko.ts";
 import { Stocks, type StockQuote } from "./sources/stocks.ts";
 import { sizedQuote, type SizedQuote } from "./sources/jupiter.ts";
 import { walletBalances } from "./sources/solana.ts";
@@ -58,6 +58,8 @@ export class Service {
   private current: Board | null = null;
   private building: Promise<Board> | null = null;
   private lastBuildError: string | null = null;
+  /** Last successful Solana onchain prices, reused briefly if a refresh is rate limited. */
+  private lastOnchain: { at: number; map: Map<string, OnchainPrice> } | null = null;
 
   constructor(private readonly cfg: Config) {
     this.cg = new CoinGecko(cfg.coingecko);
@@ -113,6 +115,24 @@ export class Service {
     return () => clearInterval(t);
   }
 
+  /**
+   * Solana onchain prices for the board. If the call fails (usually a rate
+   * limit), reuse prices under 15 minutes old. Failing that, keep serving the
+   * last good board rather than replacing it with one built on aggregated
+   * prices and no liquidity data; only the very first build falls back to that.
+   */
+  private async onchainPrices(mints: string[]): Promise<Map<string, OnchainPrice>> {
+    try {
+      const map = await this.cg.solanaPrices(mints);
+      if (map.size) this.lastOnchain = { at: Date.now(), map };
+      return map;
+    } catch (err) {
+      if (this.lastOnchain && Date.now() - this.lastOnchain.at < 15 * 60_000) return this.lastOnchain.map;
+      if (this.current) throw err;
+      return new Map();
+    }
+  }
+
   status() {
     const ageSec = this.current ? Math.round((Date.now() - this.current.updatedAt) / 1000) : null;
     return {
@@ -139,7 +159,7 @@ export class Service {
       .slice(0, this.cfg.boardSize)
       .map((c) => ({ coin: c, mint: mints.get(c.id)! }));
 
-    const onchain = await this.cg.solanaPrices(listed.map((l) => l.mint)).catch(() => new Map());
+    const onchain = await this.onchainPrices(listed.map((l) => l.mint));
     const mappings = listed.map((l) => mapTicker(l.coin.id, l.coin.symbol));
     const quotes = await mapLimit(mappings, 6, (m) => (m.ok ? this.stocks.quote(m.ticker) : Promise.resolve(undefined)));
 

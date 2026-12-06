@@ -6,5 +6,6 @@ const cfg = loadConfig();
 const service = new Service(cfg);
 const app = await buildApp(service);
 await app.listen({ port: cfg.port, host: "0.0.0.0" });
-service.warm();
+// The keyless CoinGecko tier allows few calls per minute, so refresh less often there.
+service.warm(cfg.coingecko.plan === "public" ? 120_000 : 45_000);
 app.log.info(`PegGap on http://localhost:${cfg.port} (CoinGecko plan: ${cfg.coingecko.plan}, share-price backup: ${cfg.finnhubApiKey ? "Finnhub" : "none"})`);

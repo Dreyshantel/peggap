@@ -83,7 +83,7 @@ npm run dev              # http://localhost:3200
 It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
 
 ```bash
-npm test                 # 30 unit tests: premium engine, flags, market calendar, failover, history, quote maths
+npm test                 # 33 unit tests: premium engine, flags, market calendar, failover, history, quote maths
 npm run typecheck
 ```
 
@@ -100,7 +100,7 @@ npm run typecheck
 
 ### Reliability
 
-- **Always warm**: the board is built when the server starts and refreshed every 45s in the background, so visitors get it instantly. If a refresh fails, the last good board stays up and shows its age.
+- **Always warm**: the board is built when the server starts and refreshed in the background (every 45s with a key, every 2 min on the keyless API), so visitors get it instantly. If a refresh fails, the last good board stays up and shows its age; if only the Solana price call is rate limited, prices up to 15 minutes old are reused rather than dropping liquidity data.
 - **Share-price failover**: Yahoo Finance first; if it fails (for example, blocked from a cloud host), quotes switch to Finnhub for 5 minutes before Yahoo is retried.
 - **Rate limits**: responses are cached, concurrent requests share one upstream call, interactive calls retry once, and token mints come from a bundled snapshot if CoinGecko's coin list is unavailable.
 - **Status**: `GET /api/status` shows the CoinGecko plan in use, board age, which share-price source is active, the last error of each source, and the Solana RPC host. Check it after deploying.
