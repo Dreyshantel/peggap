@@ -206,3 +206,16 @@ footer p { margin: 4px 0; }
   .brand h1 { font-size: 16px; }
   .logo { width: 28px; height: 28px; }
 }
+
+/* Swap */
+.swap-area { margin-top: 10px; }
+.swap-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.swap-status { margin: 8px 0 0; font-size: 13.5px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+.swap-status.pending { border-color: var(--amber); }
+.swap-status.ok { border-color: var(--green); }
+.swap-status.err { border-color: var(--red); }
+.warn { color: var(--amber); font-size: 13.5px; margin: 6px 0 12px; }
+.swap-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0 0 10px; font-size: 14px; }
+.swap-dl dt { color: var(--muted); }
+.swap-dl dd { margin: 0; text-align: right; font-family: var(--mono); }
+#swap-error:empty { display: none; }

@@ -54,7 +54,7 @@ describe("alignPremium", () => {
 describe("toSizedQuote", () => {
   it("computes the fill price for buys and sells", () => {
     const buy = toSizedQuote(
-      { inAmount: "10000000000", outAmount: "2348511168", priceImpactPct: "0.001", routePlan: [{ swapInfo: { label: "Raydium CLMM" }, percent: 100 }] },
+      { inAmount: "10000000000", outAmount: "2348511168", otherAmountThreshold: "2336768613", priceImpactPct: "0.001", routePlan: [{ swapInfo: { label: "Raydium CLMM" }, percent: 100 }] },
       "buy",
       8,
     );
@@ -62,16 +62,18 @@ describe("toSizedQuote", () => {
     expect(buy.tokenAmount).toBeCloseTo(23.48511168, 8);
     expect(buy.effectivePrice).toBeCloseTo(425.8, 1);
     expect(buy.priceImpactPct).toBeCloseTo(0.1, 6);
+    expect(buy.minimumReceived).toBeCloseTo(23.36768613, 8);
 
     const sell = toSizedQuote(
-      { inAmount: "100000000", outAmount: "420000000", priceImpactPct: "0", routePlan: [] },
+      { inAmount: "100000000", outAmount: "420000000", otherAmountThreshold: "417900000", priceImpactPct: "0", routePlan: [] },
       "sell",
       8,
     );
     expect(sell.effectivePrice).toBeCloseTo(420, 6);
+    expect(sell.minimumReceived).toBeCloseTo(417.9, 6);
   });
   it("throws when nothing fills", () => {
-    expect(() => toSizedQuote({ inAmount: "1", outAmount: "0", priceImpactPct: "0", routePlan: [] }, "buy", 8)).toThrow();
+    expect(() => toSizedQuote({ inAmount: "1", outAmount: "0", otherAmountThreshold: "0", priceImpactPct: "0", routePlan: [] }, "buy", 8)).toThrow();
   });
 });
 

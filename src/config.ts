@@ -17,6 +17,12 @@ export interface Config {
   solanaRpcUrl: string;
   /** Backup source for share prices. */
   finnhubApiKey: string | undefined;
+  swap: {
+    /** Show the "Swap with wallet" button and build swap transactions. */
+    enabled: boolean;
+    /** Largest swap, in USD, the app will build a transaction for. */
+    maxUsd: number;
+  };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -49,6 +55,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     coingecko: { plan, apiKey, restBase, onchainBase, headers },
     solanaRpcUrl: env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com",
     finnhubApiKey: env.FINNHUB_API_KEY?.trim() || undefined,
+    swap: {
+      enabled: (env.SWAP_ENABLED ?? "true").trim().toLowerCase() !== "false",
+      maxUsd: clampInt(env.SWAP_MAX_USD, 1000, 10, 100_000),
+    },
   };
 }
 

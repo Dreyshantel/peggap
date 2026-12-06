@@ -4,8 +4,8 @@
 import type { Config } from "./config.ts";
 import { CoinGecko, type MarketCoin, type OnchainPrice, type Pool } from "./sources/coingecko.ts";
 import { Stocks, type StockQuote } from "./sources/stocks.ts";
-import { sizedQuote, type SizedQuote } from "./sources/jupiter.ts";
-import { walletBalances } from "./sources/solana.ts";
+import { rawQuote, sizedQuote, swapTransaction, toSizedQuote, USDC_MINT, type SizedQuote } from "./sources/jupiter.ts";
+import { signatureStatus, solBalance, UserFacingError, walletBalances } from "./sources/solana.ts";
 import { HttpError, mapLimit } from "./http.ts";
 import { mapTicker } from "./core/tickers.ts";
 import { usSession, type Session } from "./core/market.ts";
@@ -282,6 +282,74 @@ export class Service {
     };
   }
 
+  /** Swap settings the page needs. */
+  swapConfig() {
+    return { enabled: this.cfg.swap.enabled, maxUsd: this.cfg.swap.maxUsd };
+  }
+
+  /**
+   * Build an unsigned Jupiter swap transaction for `wallet` to sign in the
+   * browser. Checks the size cap and the wallet's balances first so the user
+   * gets a clear message instead of a failed transaction.
+   */
+  async swap(id: string, side: "buy" | "sell", usd: number, wallet: string) {
+    const { enabled, maxUsd } = this.cfg.swap;
+    if (!enabled) throw new UserFacingError("Swaps are turned off on this deployment.", 403);
+    if (usd > maxUsd) throw new UserFacingError(`Swaps are capped at ${money(maxUsd)} on this demo.`, 400);
+
+    const row = await this.row(id);
+    const info = await this.cg.tokenInfo(row.mint);
+    const refPrice = row.referencePrice ?? row.tokenPrice;
+    const req = { mint: row.mint, decimals: info.decimals, side, usd, refPrice };
+
+    const [balances, sol] = await Promise.all([
+      walletBalances(this.cfg.solanaRpcUrl, wallet, 0),
+      solBalance(this.cfg.solanaRpcUrl, wallet),
+    ]);
+    if (side === "buy") {
+      const usdc = balances.get(USDC_MINT) ?? 0;
+      if (usdc < usd) {
+        throw new UserFacingError(
+          `This wallet has ${money(usdc)} USDC; a ${money(usd)} buy needs ${money(usd)}. Lower the size or add USDC.`,
+          400,
+        );
+      }
+    } else {
+      const need = usd / refPrice;
+      const have = balances.get(row.mint) ?? 0;
+      if (have < need * 0.999) {
+        throw new UserFacingError(
+          `This wallet holds ${have.toFixed(4)} ${row.symbol} (about ${money(have * refPrice)}). Lower the size to sell.`,
+          400,
+        );
+      }
+    }
+    if (sol < MIN_SOL_FOR_FEES) {
+      throw new UserFacingError(
+        `Keep at least ${MIN_SOL_FOR_FEES} SOL in the wallet for network fees and the token account (it has ${sol.toFixed(4)}).`,
+        400,
+      );
+    }
+
+    // A fresh quote: this one is about to be executed.
+    const quote = await rawQuote(req, true);
+    const sized = toSizedQuote(quote, side, info.decimals);
+    const tx = await swapTransaction(quote, wallet);
+    return {
+      ...tx,
+      id: row.id,
+      symbol: row.symbol,
+      ...sized,
+      referencePrice: row.referencePrice,
+      referenceKind: row.referenceKind,
+      effectivePremiumPct: row.referencePrice ? premiumPct(sized.effectivePrice, row.referencePrice) : null,
+    };
+  }
+
+  txStatus(signature: string) {
+    return signatureStatus(this.cfg.solanaRpcUrl, signature);
+  }
+
   async wallet(owner: string) {
     const [balances, mints, board] = await Promise.all([
       walletBalances(this.cfg.solanaRpcUrl, owner),
@@ -361,6 +429,13 @@ export class Service {
 }
 
 export class NotFound extends Error {}
+
+/** SOL to keep for fees and, on a first buy, the new token account's rent. */
+export const MIN_SOL_FOR_FEES = 0.005;
+
+function money(n: number) {
+  return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 function isRateLimit(e: unknown) {
   return e instanceof HttpError && e.status === 429;

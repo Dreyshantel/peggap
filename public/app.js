@@ -7,6 +7,11 @@ const state = {
   search: "",
   sort: { key: "volume24hUsd", asc: false },
   wallet: null,
+  /** Wallet extension that can sign; null when an address was pasted (read only). */
+  provider: null,
+  /** Last quote shown, used to fill the swap confirmation. */
+  lastQuote: null,
+  swap: { enabled: false, maxUsd: 0 },
   openId: null,
   side: "buy",
   size: 10000,
@@ -46,6 +51,7 @@ async function api(path) {
 async function loadBoard() {
   try {
     state.board = await api("/api/board");
+    state.swap = state.board.swap ?? state.swap;
     renderCards();
     renderRows();
     const s = state.board.session;
@@ -261,6 +267,7 @@ function renderDetail(d) {
         </div>
         <div id="quote-out" class="quote-out"></div>
         <p id="quote-note" class="fine quote-note"></p>
+        <div id="swap-area" class="swap-area"></div>
       </div>
     </div>
     <div class="section" id="d-chart">${chartHtml(d)}</div>
@@ -300,9 +307,13 @@ async function runQuote(d) {
   if (!out) return;
   out.innerHTML = `<p class="skeleton">Asking Jupiter for the best route…</p>`;
   $("#quote-note").textContent = "";
+  state.lastQuote = null;
+  renderSwapArea();
   try {
     const q = await api(`/api/quote/${encodeURIComponent(d.id)}?side=${state.side}&usd=${state.size}`);
     if (seq !== quoteSeq || !$("#quote-out")) return;
+    state.lastQuote = q;
+    renderSwapArea();
     const verb = q.side === "buy" ? "pay" : "receive";
     out.innerHTML = `
       <div class="stat"><div class="label">Fill price</div><div class="value">${price(q.effectivePrice)}</div></div>
@@ -316,7 +327,7 @@ async function runQuote(d) {
         : q.referenceKind === "last-close"
           ? ` That is ${usdShort(Math.abs(gapUsd))} ${gapUsd > 0 ? "above" : "below"} the stock's last close, but the market is shut: the gap mostly reflects where traders expect the next open, not a saving or a cost you could lock in.`
           : ` Compared with the share price${q.referenceKind === "extended" ? " (extended hours)" : ""}, that is ${usdShort(Math.abs(gapUsd))} ${(q.side === "buy") === gapUsd > 0 ? "worse" : "better"} than ${q.side === "buy" ? "buying" : "selling"} the stock itself.`) +
-      ` Price impact ${q.priceImpactPct.toFixed(2)}%. Quote only, nothing is traded.`;
+      ` Price impact ${q.priceImpactPct.toFixed(2)}%.`;
   } catch (e) {
     if (seq === quoteSeq && $("#quote-out")) out.innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }
@@ -364,6 +375,142 @@ function chartSvg(d) {
   </svg>`;
 }
 
+// ---------- swap ----------
+// PegGap builds an unsigned Jupiter transaction; the user's wallet shows it,
+// signs it and sends it. The server never sees a key and never holds funds.
+
+function renderSwapArea(status) {
+  const el = $("#swap-area");
+  if (!el) return;
+  if (!state.swap.enabled) {
+    el.innerHTML = "";
+    return;
+  }
+  const q = state.lastQuote;
+  if (!state.provider) {
+    el.innerHTML = `<p class="fine">Connect a Solana wallet (Phantom, Solflare or Backpack) to trade this route yourself, up to ${price(state.swap.maxUsd)}.</p>`;
+    return;
+  }
+  const over = state.size > state.swap.maxUsd;
+  el.innerHTML = `
+    <div class="swap-row">
+      <button id="swap-btn" class="btn primary" ${!q || over ? "disabled" : ""}>
+        ${q ? `${q.side === "buy" ? "Buy" : "Sell"} ${price(q.usdSize)} of ${esc(q.symbol)} with wallet` : "Swap with wallet"}
+      </button>
+      <span class="fine">${over ? `Swaps are capped at ${price(state.swap.maxUsd)} on this demo. Lower the size to trade.` : "Real mainnet trade. You review and sign it in your wallet."}</span>
+    </div>
+    ${status ? `<p class="swap-status ${status.kind}">${status.html}</p>` : ""}`;
+  $("#swap-btn")?.addEventListener("click", openSwapDialog);
+}
+
+function openSwapDialog() {
+  const q = state.lastQuote;
+  if (!q || !state.provider) return;
+  const buy = q.side === "buy";
+  const prem = q.effectivePremiumPct;
+  $("#swap-summary").innerHTML = `
+    <dl class="swap-dl">
+      <dt>${buy ? "You pay" : "You sell"}</dt><dd>${buy ? `${price(q.usdSize)} USDC` : `${q.tokenAmount.toFixed(4)} ${esc(q.symbol)}`}</dd>
+      <dt>${buy ? "You receive" : "You receive"}</dt><dd>${buy ? `≈ ${q.tokenAmount.toFixed(4)} ${esc(q.symbol)}` : `≈ ${price(q.usdSize)} USDC`}</dd>
+      <dt>Minimum after 0.5% slippage</dt><dd>${buy ? `${q.minimumReceived.toFixed(4)} ${esc(q.symbol)}` : `${price(q.minimumReceived)} USDC`}</dd>
+      <dt>Fill price</dt><dd>${price(q.effectivePrice)}</dd>
+      <dt>Vs the share price</dt><dd class="prem ${userClass(q)}">${prem == null ? "n/a" : pct(prem)}${q.referenceKind === "last-close" ? " (vs last close)" : ""}</dd>
+      <dt>Route</dt><dd>${esc(q.route.join(" → ") || "Jupiter")}</dd>
+      <dt>Wallet</dt><dd class="mono">${esc(state.wallet.slice(0, 4))}…${esc(state.wallet.slice(-4))}</dd>
+    </dl>
+    <p class="fine">The quote is refreshed and re-checked against your balances when you confirm. Network fee: a fraction of a cent in SOL (plus about 0.002 SOL rent the first time you hold this token).</p>`;
+  $("#swap-error").textContent = "";
+  $("#swap-confirm").disabled = false;
+  $("#swap-confirm").textContent = "Confirm in wallet";
+  $("#swap-dialog").showModal();
+}
+
+let web3;
+async function loadWeb3() {
+  // Loaded only when someone trades, so the page stays light.
+  web3 ??= await import("https://esm.sh/@solana/web3.js@1.98.0");
+  return web3;
+}
+
+function base64ToBytes(b64) {
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+async function confirmSwap() {
+  const q = state.lastQuote;
+  const provider = state.provider;
+  if (!q || !provider) return;
+  const btn = $("#swap-confirm");
+  btn.disabled = true;
+  $("#swap-error").textContent = "";
+  try {
+    btn.textContent = "Preparing transaction…";
+    const [{ VersionedTransaction }, built] = await Promise.all([
+      loadWeb3(),
+      fetch(`/api/swap/${encodeURIComponent(q.id)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ side: q.side, usd: state.size, wallet: state.wallet }),
+      }).then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.error || `Request failed (${r.status})`);
+        return body;
+      }),
+    ]);
+    const tx = VersionedTransaction.deserialize(base64ToBytes(built.transaction));
+    btn.textContent = "Approve in your wallet…";
+    let signature;
+    if (typeof provider.signAndSendTransaction === "function") {
+      const res = await provider.signAndSendTransaction(tx);
+      signature = typeof res === "string" ? res : res?.signature;
+    } else {
+      throw new Error("This wallet can't sign and send transactions from a web page.");
+    }
+    if (!signature) throw new Error("The wallet did not return a transaction signature.");
+    $("#swap-dialog").close();
+    trackTx(signature, built);
+  } catch (e) {
+    const msg = e?.message ?? String(e);
+    $("#swap-error").textContent = /reject|denied|cancel/i.test(msg) ? "You cancelled the transaction in your wallet." : msg;
+    btn.disabled = false;
+    btn.textContent = "Try again";
+  }
+}
+
+async function trackTx(signature, built) {
+  // Only show the status while that asset is still open.
+  const show = (status) => {
+    if (state.openId === built.id) renderSwapArea(status);
+  };
+  const link = `<a href="https://solscan.io/tx/${encodeURIComponent(signature)}" target="_blank" rel="noopener">view on Solscan</a>`;
+  const what = `${built.side === "buy" ? "Buy" : "Sell"} ${price(built.usdSize)} of ${esc(built.symbol)}`;
+  show({ kind: "pending", html: `${what}: submitted, waiting for confirmation… (${link})` });
+  for (let i = 0; i < 45; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try {
+      const st = await api(`/api/tx/${encodeURIComponent(signature)}`);
+      if (st.state === "confirmed" || st.state === "finalized") {
+        show({ kind: "ok", html: `${what}: confirmed on Solana (${link}).` });
+        if (state.wallet) loadWallet(state.wallet);
+        return;
+      }
+      if (st.state === "failed") {
+        show({ kind: "err", html: `${what}: failed on chain, nothing was swapped (${link}). The price may have moved past the 0.5% slippage limit.` });
+        return;
+      }
+    } catch {
+      // Keep polling through brief RPC errors.
+    }
+  }
+  show({ kind: "pending", html: `${what}: still not confirmed after 90 seconds. Check its status (${link}).` });
+}
+
+$("#swap-confirm").addEventListener("click", (e) => {
+  e.preventDefault();
+  confirmSwap();
+});
+$("#swap-cancel").addEventListener("click", () => $("#swap-dialog").close());
+
 // ---------- wallet ----------
 function walletProvider() {
   const w = window;
@@ -380,18 +527,29 @@ $("#connect").addEventListener("click", async () => {
   try {
     const res = await p.connect();
     const key = (res?.publicKey ?? p.publicKey)?.toString();
-    if (key) loadWallet(key);
+    if (key) {
+      state.provider = p;
+      loadWallet(key);
+      renderSwapArea();
+      if (state.swap.enabled) loadWeb3().catch(() => {}); // warm up for a faster first swap
+    }
   } catch (e) {
     alert(`Wallet connection cancelled: ${e.message ?? e}`);
   }
 });
 $("#addr-form").addEventListener("submit", (e) => {
   const v = $("#addr-input").value.trim();
-  if (e.submitter?.value === "ok" && v) loadWallet(v);
+  if (e.submitter?.value === "ok" && v) {
+    state.provider = null; // a pasted address can be viewed, not traded
+    loadWallet(v);
+    renderSwapArea();
+  }
 });
 $("#disconnect").addEventListener("click", () => {
   walletProvider()?.disconnect?.().catch?.(() => {});
   state.wallet = null;
+  state.provider = null;
+  renderSwapArea();
   $("#wallet").classList.add("hidden");
   $("#connect").textContent = "Connect wallet";
 });

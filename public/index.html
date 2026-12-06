@@ -105,6 +105,19 @@
     </form>
   </dialog>
 
+  <dialog id="swap-dialog" aria-labelledby="swap-title">
+    <form method="dialog">
+      <h3 id="swap-title">Confirm swap</h3>
+      <p class="warn">This is a real trade on Solana mainnet. Check the details, then approve it in your wallet.</p>
+      <div id="swap-summary"></div>
+      <p id="swap-error" class="err" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="swap-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="swap-confirm">Confirm in wallet</button>
+      </div>
+    </form>
+  </dialog>
+
   <footer>
     <p>
       <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Data provided by CoinGecko</a>

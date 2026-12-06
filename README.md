@@ -6,7 +6,7 @@ Tokenized stocks (xStocks such as TSLAx, NVDAx and SPYx) trade on Solana 24/7, b
 
 - the **premium or discount** of the Solana onchain price against the live share price,
 - **how deep the Solana pools are**, and whether they agree with each other,
-- what **your trade size would really fill at**, from a live Jupiter route, and the premium you would actually pay or receive,
+- what **your trade size would really fill at**, from a live Jupiter route, and the premium you would actually pay or receive, with a button to **execute that route from your own wallet**,
 - **risk flags** that stop bad numbers from looking like opportunities (thin pools, stale quotes, market closed, or a gap too big to be real, such as a stock split the token never followed),
 - for a connected wallet, how much of your holdings' value is premium over the real shares.
 
@@ -31,10 +31,11 @@ PegGap answers the trader's real question: *what will I pay at my size, compared
 | | |
 |---|---|
 | **Premium board** | 40 tokenized stocks ranked by volume: Solana price, share price (live, extended hours or last close), premium, liquidity, 24h volume, risk. Filter by deep liquidity, wide gap or high risk; sort any column; refreshes every 60s. |
-| **Price at your size** | Buy or sell any USD amount. A live Jupiter quote across every Solana DEX gives the fill price, the premium you pay or receive against the share, the cost of size, and the route. Quotes only: nothing is traded. |
+| **Price at your size** | Buy or sell any USD amount. A live Jupiter quote across every Solana DEX gives the fill price, the premium you pay or receive against the share, the cost of size, and the route. |
+| **Swap with wallet** | With a wallet connected, execute the quoted route: PegGap checks your USDC, token and SOL balances, builds an unsigned Jupiter transaction (0.5% slippage cap, size cap), and your wallet shows, signs and sends it. The page then tracks the transaction until it confirms. PegGap never holds keys or funds. |
 | **7-day history** | Hourly Solana pool candles against hourly share bars, aligned in time, with the average and range of the premium. |
 | **Pool view** | Every Solana pool for the token, with price, liquidity and volume; the spread between USD- and SOL-paired pools is flagged when they disagree. |
-| **Wallet** | Connect Phantom, Solflare or Backpack (or paste any address) to see your tokenized stock holdings valued at Solana prices and at share prices. Read-only: nothing is signed. |
+| **Wallet** | Connect Phantom, Solflare or Backpack (or paste any address, read only) to see your tokenized stock holdings valued at Solana prices and at share prices. |
 | **Risk flags** | Thin or shallow liquidity, wide or extreme premium, reference mismatch (split / corporate action), market closed, extended hours, stale quote, pools disagree, no public share (pre-IPO). |
 
 ## How CoinGecko API is used
@@ -56,6 +57,7 @@ Responses are cached briefly on the server (30s to 12h, depending on the endpoin
 
 - **Solana onchain data**: every token price, pool, liquidity figure and candle comes from Solana DEX pools (Raydium, Orca, Meteora and others) via CoinGecko's onchain API.
 - **Jupiter routing**: trade-size quotes come from Jupiter's quote API, the main Solana swap router, so the "price at your size" is a real executable route across Solana liquidity.
+- **Swaps signed by the user's wallet**: `POST /api/swap/:id` checks balances (`getTokenAccountsByOwner`, `getBalance`), gets a fresh Jupiter quote and asks Jupiter's swap API to build an unsigned versioned transaction for the user's public key. The browser decodes it with `@solana/web3.js` and the wallet signs and sends it (`signAndSendTransaction`). `GET /api/tx/:signature` follows it with `getSignatureStatuses` until it confirms or fails.
 - **Wallet connection**: users connect a Solana wallet (Phantom, Solflare or Backpack); the server reads Token-2022 and SPL token accounts with `getTokenAccountsByOwner` over Solana RPC.
 
 ## Methodology
@@ -83,7 +85,7 @@ npm run dev              # http://localhost:3200
 It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
 
 ```bash
-npm test                 # 33 unit tests: premium engine, flags, market calendar, failover, history, quote maths
+npm test                 # 41 unit tests: premium engine, flags, market calendar, failover, history, quote maths
 npm run typecheck
 ```
 
@@ -95,6 +97,8 @@ npm run typecheck
 | `COINGECKO_PLAN` | `pro` | `pro` for Analyst and other paid plans (pro-api.coingecko.com); `demo` for a free Demo key. |
 | `FINNHUB_API_KEY` | none | Free key from finnhub.io. Backup share prices if Yahoo Finance is unreachable (recommended for hosted deployments). |
 | `SOLANA_RPC_URL` | public mainnet RPC | Used for wallet reads. The public RPC is rate limited; use a free Helius (or similar) URL for the live site. |
+| `SWAP_ENABLED` | `true` | Show "Swap with wallet" and build swap transactions. |
+| `SWAP_MAX_USD` | `1000` | Largest swap the app will build, in USD. |
 | `BOARD_SIZE` | `40` | Number of tokens on the board. |
 | `PORT` | `3200` | |
 
@@ -116,6 +120,8 @@ npm run typecheck
 | `GET /api/board` | All rows, summary and market session. |
 | `GET /api/asset/:id` | One token: pools, pool spread, 7-day history, flags. |
 | `GET /api/quote/:id?side=buy&usd=10000` | Jupiter fill for that size, effective premium, cost of size. |
+| `POST /api/swap/:id` `{side, usd, wallet}` | Unsigned Jupiter swap transaction for that wallet to sign, after balance and size checks. |
+| `GET /api/tx/:signature` | `pending`, `confirmed`, `finalized` or `failed`. |
 | `GET /api/wallet/:address` | Tokenized stock holdings at Solana and share prices. |
 | `GET /api/status` | Data-source health (see Reliability). |
 | `GET /api/health` | Liveness check. |
@@ -126,8 +132,8 @@ npm run typecheck
 src/
   sources/coingecko.ts   CoinGecko REST + onchain client
   sources/stocks.ts      share prices: Yahoo Finance with Finnhub failover
-  sources/jupiter.ts     sized swap quotes
-  sources/solana.ts      wallet token balances over RPC
+  sources/jupiter.ts     sized quotes and unsigned swap transactions
+  sources/solana.ts      wallet balances and transaction status over RPC
   core/premium.ts        premium maths and risk flags
   core/history.ts        aligns 24/7 token candles with market-hours bars
   core/tickers.ts        token -> share ticker mapping
@@ -143,6 +149,7 @@ test/                    Vitest unit tests
 
 - Share prices come from Yahoo Finance's public chart endpoint (no official SLA) with Finnhub as backup; both may be delayed. Finnhub's free tier has no pre/post-market prices, so while it is active, off-hours premiums compare with the last close. Share-price history (the chart's green line) comes from Yahoo only.
 - Premiums compare spot prices. They do not account for dividends a token may accrue.
+- Swaps are real mainnet trades the user signs; they are capped (`SWAP_MAX_USD`) and limited to 0.5% slippage.
 - Information only, not financial advice.
 
 ## Attribution
