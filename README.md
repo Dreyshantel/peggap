@@ -2,6 +2,10 @@
 
 **Is your tokenized stock priced right?**
 
+**Live app: [peggap.onrender.com](https://peggap.onrender.com)** · Data-source health: [/api/status](https://peggap.onrender.com/api/status)
+
+> The free hosting sleeps when idle; the first visit after a quiet spell can take up to a minute.
+
 Tokenized stocks (xStocks such as TSLAx, NVDAx and SPYx) trade on Solana 24/7, but their price can drift from the real share. PegGap shows, for every tokenized stock with Solana liquidity:
 
 - the **premium or discount** of the Solana onchain price against the live share price,
