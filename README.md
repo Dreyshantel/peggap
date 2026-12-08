@@ -12,6 +12,7 @@ Tokenized stocks (xStocks such as TSLAx, NVDAx and SPYx) trade on Solana 24/7, b
 - **how deep the Solana pools are**, and whether they agree with each other,
 - what **your trade size would really fill at**, from a live Jupiter route, and the premium you would actually pay or receive, with a button to **execute that route from your own wallet**,
 - **risk flags** that stop bad numbers from looking like opportunities (thin pools, stale quotes, market closed, or a gap too big to be real, such as a stock split the token never followed),
+- **alerts** when a token's premium or discount crosses the level you set,
 - for a connected wallet, how much of your holdings' value is premium over the real shares.
 
 Built for the CoinGecko API × Superteam **Long Tail** Solana hackathon, *Trading & Financial Markets* track. All code in this repository was written from 3 December 2026.
@@ -37,6 +38,7 @@ PegGap answers the trader's real question: *what will I pay at my size, compared
 | **Premium board** | 40 tokenized stocks ranked by volume: Solana price, share price (live, extended hours or last close), premium, liquidity, 24h volume, risk. Filter by deep liquidity, wide gap or high risk; sort any column; refreshes every 60s. |
 | **Price at your size** | Buy or sell any USD amount. A live Jupiter quote across every Solana DEX gives the fill price, the premium you pay or receive against the share, the cost of size, and the route. |
 | **Swap with wallet** | With a wallet connected, execute the quoted route: PegGap checks your USDC, token and SOL balances, builds an unsigned Jupiter transaction (0.5% slippage cap, size cap), and your wallet shows, signs and sends it. The page then tracks the transaction until it confirms. PegGap never holds keys or funds. |
+| **Premium alerts** | Set a level on any token (for example ±1%). PegGap checks on every 60-second refresh and notifies you on the page (and with a browser notification when the tab is in the background) once each time the premium or discount crosses it. The alert re-arms when the gap falls back. Alerts live in your browser: no account needed. |
 | **7-day history** | Hourly Solana pool candles against hourly share bars, aligned in time, with the average and range of the premium. |
 | **Pool view** | Every Solana pool for the token, with price, liquidity and volume; the spread between USD- and SOL-paired pools is flagged when they disagree. |
 | **Wallet** | Connect Phantom, Solflare or Backpack (or paste any address, read only) to see your tokenized stock holdings valued at Solana prices and at share prices. |
@@ -153,6 +155,7 @@ test/                    Vitest unit tests
 
 - Share prices come from Yahoo Finance's public chart endpoint (no official SLA) with Finnhub as backup; both may be delayed. Finnhub's free tier has no pre/post-market prices, so while it is active, off-hours premiums compare with the last close. Share-price history (the chart's green line) comes from Yahoo only.
 - Premiums compare spot prices. They do not account for dividends a token may accrue.
+- Alerts run while PegGap is open in a browser tab (no server-side push), and are stored in that browser only.
 - Swaps are real mainnet trades the user signs; they are capped (`SWAP_MAX_USD`) and limited to 0.5% slippage.
 - Information only, not financial advice.
 

@@ -15,7 +15,18 @@ const state = {
   openId: null,
   side: "buy",
   size: 10000,
+  /** Premium alerts by asset id: { symbol, threshold, fired }. Kept in this browser. */
+  alerts: loadAlerts(),
 };
+
+function loadAlerts() {
+  try {
+    return JSON.parse(localStorage.getItem("peggap.alerts") || "{}");
+  } catch {
+    return {};
+  }
+}
+const saveAlerts = () => localStorage.setItem("peggap.alerts", JSON.stringify(state.alerts));
 
 // ---------- formatting ----------
 const esc = (s) =>
@@ -54,6 +65,7 @@ async function loadBoard() {
     state.swap = state.board.swap ?? state.swap;
     renderCards();
     renderRows();
+    checkAlerts();
     const s = state.board.session;
     const pill = $("#session");
     pill.textContent = SESSION[s] || s;
@@ -119,7 +131,7 @@ function renderRows() {
       const color = p == null ? "transparent" : p > 0 ? "var(--green)" : "var(--red)";
       const topFlag = r.flags.find((f) => f.level !== "info") ?? r.flags[0];
       return `<tr tabindex="0" data-id="${esc(r.id)}">
-        <td><div class="asset">${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy">` : `<img alt="">`}<div><div class="sym">${esc(r.symbol)}</div><div class="nm">${esc(r.name)}</div></div></div></td>
+        <td><div class="asset">${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy">` : `<img alt="">`}<div><div class="sym">${esc(r.symbol)}${state.alerts[r.id] ? `<span class="alert-chip${state.alerts[r.id].fired ? " hit" : ""}" title="Premium alert">alert ≥${state.alerts[r.id].threshold}%</span>` : ""}</div><div class="nm">${esc(r.name)}</div></div></div></td>
         <td class="num">${price(r.tokenPrice)}${r.priceSource === "coingecko" ? `<span class="ref-kind">aggregated</span>` : ""}</td>
         <td class="num">${r.referencePrice == null ? "–" : price(r.referencePrice)}${r.ticker ? `<span class="ref-kind">${esc(r.ticker)}${r.referenceKind ? ` · ${REF_KIND[r.referenceKind]}` : ""}</span>` : ""}</td>
         <td class="num"><span class="bar" style="width:${w}px;background:${color}"></span><span class="prem ${premClass(p)}">${p == null ? "n/a" : pct(p)}</span></td>
@@ -259,6 +271,7 @@ function updateDetail(d) {
 function renderDetail(d) {
   $("#detail").innerHTML = `
     <div id="d-top">${topHtml(d)}</div>
+    <div class="section" id="d-alert"></div>
     <div class="section">
       <h3>Price at your trade size</h3>
       <div class="size">
@@ -293,6 +306,7 @@ function renderDetail(d) {
       runQuote(d);
     }),
   );
+  renderAlertBox(d);
   let t;
   $("#size-input").addEventListener("input", (e) => {
     clearTimeout(t);
@@ -324,7 +338,11 @@ async function runQuote(d) {
     out.innerHTML = `
       <div class="stat"><div class="label">Fill price</div><div class="value">${price(q.effectivePrice)}</div></div>
       <div class="stat"><div class="label">Premium you ${verb}</div><div class="value prem ${userClass(q)}">${q.effectivePremiumPct == null ? "n/a" : pct(q.effectivePremiumPct)}</div></div>
-      <div class="stat"><div class="label">Cost of size</div><div class="value">${q.sizeCostPct.toFixed(2)}%</div></div>`;
+      <div class="stat" title="Fill price compared with the Solana price above"><div class="label">Cost of size</div><div class="value">${q.sizeCostPct.toFixed(2)}%</div></div>`;
+    const sizeNote =
+      q.sizeCostPct < 0
+        ? ` Cost of size is negative: this route fills better than the Solana price above, which is CoinGecko's price across all pools and can trail the best pool by a moment.`
+        : "";
     const gapUsd = q.effectivePremiumPct == null ? null : (q.usdSize * q.effectivePremiumPct) / 100;
     $("#quote-note").textContent =
       `${q.side === "buy" ? "Buying" : "Selling"} ${q.tokenAmount.toFixed(4)} ${q.symbol} for ${price(q.usdSize)} via ${q.route.join(" → ") || "Jupiter"}.` +
@@ -333,7 +351,8 @@ async function runQuote(d) {
         : q.referenceKind === "last-close"
           ? ` That is ${usdShort(Math.abs(gapUsd))} ${gapUsd > 0 ? "above" : "below"} the stock's last close, but the market is shut: the gap mostly reflects where traders expect the next open, not a saving or a cost you could lock in.`
           : ` Compared with the share price${q.referenceKind === "extended" ? " (extended hours)" : ""}, that is ${usdShort(Math.abs(gapUsd))} ${(q.side === "buy") === gapUsd > 0 ? "worse" : "better"} than ${q.side === "buy" ? "buying" : "selling"} the stock itself.`) +
-      ` Price impact ${q.priceImpactPct.toFixed(2)}%.`;
+      ` Price impact ${q.priceImpactPct.toFixed(2)}%.` +
+      sizeNote;
   } catch (e) {
     if (seq === quoteSeq && $("#quote-out")) out.innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }
@@ -598,3 +617,107 @@ setInterval(loadBoard, 60_000);
 setInterval(() => {
   if (state.board) $("#updated").textContent = $("#updated").textContent.replace(/^Updated [^·]+/, `Updated ${ago(state.board.updatedAt)} `);
 }, 15_000);
+
+// ---------- premium alerts ----------
+// Kept in this browser (localStorage) and checked on every board refresh while
+// the page is open. Each alert fires once when the gap reaches the level, and
+// re-arms after the gap falls back below 80% of it.
+function renderAlertBox(d) {
+  const box = $("#d-alert");
+  if (!box) return;
+  const a = state.alerts[d.id];
+  box.innerHTML = `
+    <h3>Premium alert</h3>
+    <div class="size-row">
+      <label class="fine" for="alert-input">Notify me when the premium or discount reaches</label>
+      <input id="alert-input" type="number" min="0.1" max="50" step="0.1" value="${a?.threshold ?? 1}">
+      <span class="fine">%</span>
+      <button class="btn small primary" id="alert-set">${a ? "Update" : "Set alert"}</button>
+      ${a ? `<button class="btn small ghost" id="alert-remove">Remove</button>` : ""}
+    </div>
+    <p class="fine">${
+      a
+        ? `Watching ${esc(d.symbol)} at ±${a.threshold}%. ${a.fired ? "It is past that level now." : "It has not reached it yet."} Checked every 60 seconds while PegGap is open in this browser.`
+        : "PegGap checks every 60 seconds while this page is open and notifies you once each time the gap crosses your level."
+    }</p>`;
+  $("#alert-set").addEventListener("click", async () => {
+    const v = Number($("#alert-input").value);
+    if (!(v >= 0.1 && v <= 50)) return toast("Pick a level between 0.1% and 50%.");
+    state.alerts[d.id] = { symbol: d.symbol, threshold: Math.round(v * 10) / 10, fired: false };
+    saveAlerts();
+    if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission().catch(() => {});
+    toast(`Alert set: ${d.symbol} at ±${state.alerts[d.id].threshold}%.`);
+    checkAlerts();
+    renderAlertBox(d);
+    if (state.board) renderRows();
+  });
+  $("#alert-remove")?.addEventListener("click", () => {
+    delete state.alerts[d.id];
+    saveAlerts();
+    renderAlertBox(d);
+    if (state.board) renderRows();
+  });
+}
+
+function checkAlerts() {
+  if (!state.board) return;
+  let changed = false;
+  for (const [id, a] of Object.entries(state.alerts)) {
+    const r = state.board.rows.find((x) => x.id === id);
+    if (!r || r.premiumPct == null) continue;
+    const gap = Math.abs(r.premiumPct);
+    if (!a.fired && gap >= a.threshold) {
+      a.fired = true;
+      changed = true;
+      const vs = r.referenceKind === "last-close" ? "the last close (market shut)" : r.referenceKind === "extended" ? "the extended-hours price" : "the live share price";
+      notify(
+        `${r.symbol} ${r.premiumPct > 0 ? "premium" : "discount"} ${pct(r.premiumPct)}`,
+        `${r.symbol} on Solana is ${pct(r.premiumPct)} vs ${vs}. Liquidity ${usdShort(r.reserveUsd)}, ${RISK[r.risk].toLowerCase()} risk.`,
+        id,
+      );
+    } else if (a.fired && gap < a.threshold * 0.8) {
+      a.fired = false;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveAlerts();
+    renderRows();
+    const open = state.openId && state.board.rows.find((r) => r.id === state.openId);
+    if (open) renderAlertBox(open);
+  }
+}
+
+function notify(title, body, id) {
+  toast(`<b>${esc(title)}</b><br>${esc(body)}`, id);
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+    try {
+      const n = new Notification(`PegGap: ${title}`, { body });
+      n.onclick = () => {
+        window.focus();
+        openAsset(id);
+      };
+    } catch {
+      /* some browsers only allow notifications from a service worker */
+    }
+  }
+}
+
+function toast(html, id) {
+  let box = $("#toasts");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "toasts";
+    box.setAttribute("role", "status");
+    document.body.append(box);
+  }
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = html;
+  if (id) {
+    el.classList.add("link");
+    el.addEventListener("click", () => openAsset(id));
+  }
+  box.append(el);
+  setTimeout(() => el.remove(), 9000);
+}

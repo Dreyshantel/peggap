@@ -85,7 +85,7 @@ main { padding: 20px clamp(16px, 4vw, 40px) 40px; max-width: 1280px; margin: 0 a
   background: transparent; color: var(--muted); border: 1px solid var(--line);
 }
 .chip.active { color: var(--text); background: var(--panel-2); border-color: #3a4d75; }
-input[type="search"], input.mono, .size input {
+input[type="search"], input.mono, .size input, #alert-input {
   font: inherit; font-size: 14px; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px;
 }
@@ -222,3 +222,10 @@ footer p { margin: 4px 0; }
 
 .attrib { margin: 6px 0 0; }
 .attrib a { color: var(--muted); text-decoration: underline; }
+.alert-chip { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 500; color: var(--muted); border: 1px solid currentColor; vertical-align: middle; }
+.alert-chip.hit { color: var(--amber); }
+#alert-input { width: 80px; font-family: var(--mono); }
+#toasts { position: fixed; right: 16px; bottom: 16px; z-index: 100; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
+.toast { background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--purple); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.toast.link { cursor: pointer; }
+@media (max-width: 640px) { #toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; } }
