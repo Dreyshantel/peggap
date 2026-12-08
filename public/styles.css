@@ -219,3 +219,6 @@ footer p { margin: 4px 0; }
 .swap-dl dt { color: var(--muted); }
 .swap-dl dd { margin: 0; text-align: right; font-family: var(--mono); }
 #swap-error:empty { display: none; }
+
+.attrib { margin: 6px 0 0; }
+.attrib a { color: var(--muted); text-decoration: underline; }

@@ -220,8 +220,12 @@ function topHtml(d) {
       <div class="stat"><div class="label">24h volume</div><div class="value">${usdShort(d.volume24hUsd)}</div></div>
       <div class="stat"><div class="label">Pool spread</div><div class="value">${d.loading ? "…" : d.poolSpreadPct == null ? "–" : `${d.poolSpreadPct.toFixed(2)}%`}</div></div>
     </div>
+    <p class="fine attrib">Solana price, liquidity and volume: ${CG_LINK("Data provided by CoinGecko")}. Share price: Yahoo Finance or Finnhub.</p>
     ${d.flags.length ? `<div class="section"><h3>What to know</h3><div class="flags">${d.flags.map((f) => `<div class="flag ${f.level}"><b>${esc(f.label)}</b><p>${esc(f.detail)}</p></div>`).join("")}</div></div>` : `<div class="section"><div class="flag info"><b>No warnings</b><p>Deep pools, a fresh share price and a small gap.</p></div></div>`}`;
 }
+
+const CG_URL = "https://www.coingecko.com/en/api?utm_source=peggap&utm_medium=referral";
+const CG_LINK = (text) => `<a href="${CG_URL}" target="_blank" rel="noopener">${text}</a>`;
 
 function chartHtml(d) {
   if (d.loading) return `<h3>Last 7 days: Solana token vs share</h3><p class="skeleton">Loading 7-day history…</p>`;
@@ -230,6 +234,7 @@ function chartHtml(d) {
       <h3>Last 7 days: Solana token vs share</h3>
       ${chartSvg(d)}
       <div class="legend"><span><i style="background:var(--purple)"></i>${esc(d.symbol)} ${d.historySource === "solana-pool" ? `on Solana (24/7, ${esc(d.historyPool?.name ?? "")} · ${esc(d.historyPool?.dex ?? "")})` : "(CoinGecko aggregated price, 24/7)"}</span><span><i style="background:var(--green)"></i>${esc(d.ticker ?? "share")} (market hours)</span></div>
+      <p class="fine attrib">Token history: ${CG_LINK("Powered by CoinGecko API")} (${d.historySource === "solana-pool" ? "Solana pool hourly OHLCV" : "hourly market chart"}). Share history: Yahoo Finance.</p>
       ${d.historyError && d.tokenSeries?.length ? `<p class="fine">${esc(d.historyError)}</p>` : ""}
       ${hs ? `<p class="fine">Over ${hs.points} market-hour samples: average gap ${pct(hs.meanPct)}, typical size ${hs.meanAbsPct.toFixed(2)}%, range ${pct(hs.minPct)} to ${pct(hs.maxPct)}.</p>` : `<p class="fine">No overlapping share price history to compare.</p>`}`;
 }
@@ -240,7 +245,8 @@ function poolsHtml(d) {
       <h3>Solana pools</h3>
       ${d.pools.length ? `<div class="table-wrap"><table class="pools"><thead><tr><th>Pool</th><th>DEX</th><th class="num">Price</th><th class="num">Liquidity</th><th class="num">24h vol</th></tr></thead><tbody>
         ${d.pools.map((p) => `<tr><td><a href="https://www.geckoterminal.com/solana/pools/${encodeURIComponent(p.address)}" target="_blank" rel="noopener">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="num">${price(p.priceUsd)}</td><td class="num">${usdShort(p.reserveUsd)}</td><td class="num">${usdShort(p.volume24hUsd)}</td></tr>`).join("")}
-      </tbody></table></div>` : `<p class="fine">No pools found.</p>`}`;
+      </tbody></table></div>
+      <p class="fine attrib">${CG_LINK("On-chain data powered by CoinGecko API")}. Pool links open GeckoTerminal.</p>` : `<p class="fine">No pools found.</p>`}`;
 }
 
 /** Fill in pools, history and pool-based flags once the detail arrives. */
