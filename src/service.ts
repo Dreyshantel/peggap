@@ -261,22 +261,23 @@ export class Service {
   async quote(id: string, side: "buy" | "sell", usd: number) {
     const row = await this.row(id);
     const info = await this.cg.tokenInfo(row.mint);
+    const ref = comparableReference(row);
     const q: SizedQuote = await sizedQuote({
       mint: row.mint,
       decimals: info.decimals,
       side,
       usd,
-      refPrice: row.referencePrice ?? row.tokenPrice,
+      refPrice: ref ?? row.tokenPrice,
     });
     return {
       id: row.id,
       symbol: row.symbol,
       ...q,
       tokenPrice: row.tokenPrice,
-      referencePrice: row.referencePrice,
-      referenceKind: row.referenceKind,
+      referencePrice: ref,
+      referenceKind: ref === null ? null : row.referenceKind,
       /** Premium you actually pay (buy) or receive (sell) at this size vs the share price. */
-      effectivePremiumPct: row.referencePrice ? premiumPct(q.effectivePrice, row.referencePrice) : null,
+      effectivePremiumPct: ref ? premiumPct(q.effectivePrice, ref) : null,
       /** Extra cost of size: effective price vs the quoted token price. */
       sizeCostPct: (side === "buy" ? 1 : -1) * premiumPct(q.effectivePrice, row.tokenPrice),
     };
@@ -299,7 +300,8 @@ export class Service {
 
     const row = await this.row(id);
     const info = await this.cg.tokenInfo(row.mint);
-    const refPrice = row.referencePrice ?? row.tokenPrice;
+    const ref = comparableReference(row);
+    const refPrice = ref ?? row.tokenPrice;
     const req = { mint: row.mint, decimals: info.decimals, side, usd, refPrice };
 
     const [balances, sol] = await Promise.all([
@@ -340,9 +342,9 @@ export class Service {
       id: row.id,
       symbol: row.symbol,
       ...sized,
-      referencePrice: row.referencePrice,
-      referenceKind: row.referenceKind,
-      effectivePremiumPct: row.referencePrice ? premiumPct(sized.effectivePrice, row.referencePrice) : null,
+      referencePrice: ref,
+      referenceKind: ref === null ? null : row.referenceKind,
+      effectivePremiumPct: ref ? premiumPct(sized.effectivePrice, ref) : null,
     };
   }
 
@@ -509,4 +511,14 @@ export function median(xs: number[]): number | null {
   const s = [...xs].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+/**
+ * The share price to compare a trade with, or null when the board could not
+ * compare them (no listed share, or a reference mismatch such as a split the
+ * token never followed). Using the share price then would show a fake premium
+ * and size sells in the wrong number of tokens.
+ */
+export function comparableReference(row: { referencePrice: number | null; premiumPct: number | null }) {
+  return row.referencePrice !== null && row.premiumPct !== null ? row.referencePrice : null;
 }

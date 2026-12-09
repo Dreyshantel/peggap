@@ -15,6 +15,7 @@ interface Fake {
   sol: number;
   txStatus: { confirmationStatus?: string; err: unknown } | null;
   swapBodies: unknown[];
+  tokenPrice?: string;
 }
 
 function tokenAccounts(entries: [string, number][]) {
@@ -36,7 +37,7 @@ function stub(f: Fake) {
         ]);
       if (url.includes("/coins/list")) return Response.json([{ id: "tesla-xstock", platforms: { solana: MINT } }]);
       if (url.includes("/token_price/"))
-        return Response.json({ data: { attributes: { token_prices: { [MINT]: "401" }, total_reserve_in_usd: { [MINT]: "2000000" }, h24_volume_usd: {} } } });
+        return Response.json({ data: { attributes: { token_prices: { [MINT]: f.tokenPrice ?? "401" }, total_reserve_in_usd: { [MINT]: "2000000" }, h24_volume_usd: {} } } });
       if (url.includes(`/tokens/${MINT}`))
         return Response.json({ data: { attributes: { address: MINT, symbol: "TSLAx", name: "Tesla xStock", decimals: 8, image_url: null } } });
       if (url.includes("yahoo"))
@@ -124,6 +125,24 @@ describe("POST /api/swap", () => {
     expect((await post(await app(fake()), { side: "hold", usd: 500, wallet: WALLET })).statusCode).toBe(400);
     const off = await post(await app(fake(), { SWAP_ENABLED: "false" }), { side: "buy", usd: 500, wallet: WALLET });
     expect(off.statusCode).toBe(403);
+  });
+});
+
+describe("GET /api/quote with a reference mismatch", () => {
+  it("does not compare with, or size by, a share price the token does not track", async () => {
+    const quotes: string[] = [];
+    const a = await app(fake({ tokenPrice: "4010" }));
+    const fetchMock = globalThis.fetch as unknown as { mock: { calls: [string][] } };
+    const res = await a.inject("/api/quote/tesla-xstock?side=sell&usd=500");
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.referencePrice).toBeNull();
+    expect(body.effectivePremiumPct).toBeNull();
+    for (const [url] of fetchMock.mock.calls) if (String(url).includes("/swap/v1/quote")) quotes.push(String(url));
+    // $500 at the token's own price (4010), 8 decimals: about 12.47M base units, not 125M.
+    const amount = Number(new URL(quotes[0]!).searchParams.get("amount"));
+    expect(amount).toBeGreaterThan(12_000_000);
+    expect(amount).toBeLessThan(13_000_000);
   });
 });
 
