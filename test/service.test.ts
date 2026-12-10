@@ -48,7 +48,7 @@ describe("board refresh when onchain prices are rate limited", () => {
     clearCache();
     const second = await refresh();
     expect(second.rows[0]).toMatchObject({ priceSource: "solana", reserveUsd: 2_000_000 });
-  });
+  }, 20_000); // retries back off for real time, so this takes about 5s
 
   it("keeps the last good board once cached onchain prices are too old", async () => {
     const state = { onchainDown: false };
