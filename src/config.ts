@@ -1,5 +1,7 @@
 // Runtime configuration, read once from the environment.
 
+import { parseKeepAwake, type KeepAwake } from "./keepawake.ts";
+
 export type CoinGeckoPlan = "pro" | "demo" | "public";
 
 export interface Config {
@@ -23,6 +25,7 @@ export interface Config {
     /** Largest swap, in USD, the app will build a transaction for. */
     maxUsd: number;
   };
+  keepAwake: KeepAwake;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -59,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       enabled: (env.SWAP_ENABLED ?? "true").trim().toLowerCase() !== "false",
       maxUsd: clampInt(env.SWAP_MAX_USD, 1000, 10, 100_000),
     },
+    keepAwake: parseKeepAwake(env),
   };
 }
 

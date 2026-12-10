@@ -91,7 +91,7 @@ npm run dev              # http://localhost:3200
 It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
 
 ```bash
-npm test                 # 42 unit tests: premium engine, flags, market calendar, failover, history, quotes, swaps
+npm test                 # 44 unit tests: premium engine, flags, market calendar, failover, history, quotes, swaps, keep-awake
 npm run typecheck
 ```
 
@@ -106,6 +106,7 @@ npm run typecheck
 | `SWAP_ENABLED` | `true` | Show "Swap with wallet" and build swap transactions. |
 | `SWAP_MAX_USD` | `1000` | Largest swap the app will build, in USD. |
 | `BOARD_SIZE` | `40` | Number of tokens on the board. |
+| `KEEP_AWAKE_UNTIL` | `2026-12-23T23:59:59Z` | On Render, the app requests its own `/api/health` every 10 minutes so the free instance doesn't sleep, until this date (or `never`, or `off`). It stops by itself so it doesn't use a month of Render's free hours. |
 | `PORT` | `3200` | |
 
 ### Reliability
