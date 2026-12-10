@@ -91,7 +91,7 @@ npm run dev              # http://localhost:3200
 It also runs without a key, on the keyless public APIs, but history and pool data then hit rate limits quickly.
 
 ```bash
-npm test                 # 41 unit tests: premium engine, flags, market calendar, failover, history, quote maths
+npm test                 # 42 unit tests: premium engine, flags, market calendar, failover, history, quotes, swaps
 npm run typecheck
 ```
 
